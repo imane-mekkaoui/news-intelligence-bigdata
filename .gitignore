@@ -1,0 +1,42 @@
+# Environnement virtuel Python
+venv/
+.venv/
+env/
+
+# Cache Python
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+.Python
+
+# Variables d'environnement et secrets
+.env
+.env.*
+*.pem
+*.key
+
+# IDE / OS
+.idea/
+.vscode/
+*.swp
+Thumbs.db
+.Desktop.ini
+
+# Rapports et documents inutiles
+*.doc
+*.docx
+*.pdf
+*.ppt
+*.pptx
+*.odt
+*.rtf
+
+# Logs et fichiers temporaires
+*.log
+*.tmp
+*.bak
+
+# Lakehouse local et dépendances Spark
+lakehouse/
+.ivy2/

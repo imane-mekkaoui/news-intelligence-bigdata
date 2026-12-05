@@ -1,0 +1,19 @@
+{
+  "name": "news-cdc",
+  "config": {
+    "connector.class": "io.debezium.connector.postgresql.PostgresConnector",
+    "database.hostname": "postgres",
+    "database.port": "5432",
+    "database.user": "admin",
+    "database.password": "admin",
+    "database.dbname": "news_dw",
+    "topic.prefix": "news",
+    "table.include.list": "public.source_articles",
+    "plugin.name": "pgoutput",
+    "publication.autocreate.mode": "filtered",
+    "snapshot.mode": "initial",
+    "slot.name": "news_cdc",
+    "decimal.handling.mode": "string",
+    "time.precision.mode": "connect"
+  }
+}
