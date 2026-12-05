@@ -1,0 +1,1 @@
+NewsData.io free datasets. CSV, licence CC BY 4.0. https://github.com/newsdataapi/newsdata.io-free-datasets
