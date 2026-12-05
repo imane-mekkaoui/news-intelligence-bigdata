@@ -2,6 +2,8 @@
 
 Deux volets : alimenter la plateforme en flux, puis stocker et contrôler les données.
 
+**Où en est le projet :** ce qui est déjà fait et ce qui reste est dans [`docs/avancement.md`](docs/avancement.md).
+
 Corpus : CSV NewsData.io (CC BY 4.0), plusieurs journaux, date et lien. Voir `data/newsdata/CITATION.txt`.
 
 ## Ingestion
