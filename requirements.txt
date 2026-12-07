@@ -6,3 +6,4 @@ pyarrow
 pyspark==4.2.0
 delta-spark==4.4.1
 great-expectations==1.25.0
+mlflow>=2.19

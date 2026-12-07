@@ -65,9 +65,12 @@ python -m jobs.gold_cube
 python -m jobs.gold_olap
 ```
 
+### Machine Learning
+
+Le module est le notebook `notebooks/machine_learning_mllib.ipynb`, noyau **Python (explodata)**. Il prédit la rubrique à partir du titre et du chapô : tokenisation, mots vides, TF-IDF, Logistic Regression, Naive Bayes et Random Forest. Le modèle retenu est celui au meilleur F1. MLflow conserve les paramètres et les métriques. Le notebook ajoute un KMeans et une prévision du volume horaire (RMSE, MAE).
+
 ## Pas encore fait
 
-- **Machine Learning** : au moins un modèle Spark MLlib, le feature engineering, l’évaluation, et l’enregistrement dans MLflow. Piste retenue : prédire la rubrique à partir du titre et du chapô.
 - **MLOps** : le DAG Airflow qui enchaîne la collecte, Bronze, Silver, le contrôle qualité, Gold et l’entraînement.
 - **Restitution** : les dashboards Superset (vue globale, tendances, sentiments, médias, géographie, temps réel) et le monitoring Grafana.
 - **Gouvernance** : catalogue de métadonnées, sécurité des accès, et note RGPD.
