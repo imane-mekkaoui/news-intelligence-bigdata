@@ -17,6 +17,7 @@ def get_spark(app_name: str = "newsdata-lakehouse"):
     ensure_bucket()
     os.environ.setdefault("PYSPARK_PYTHON", sys.executable)
     os.environ.setdefault("PYSPARK_DRIVER_PYTHON", sys.executable)
+    os.environ.setdefault("SPARK_LOCAL_IP", "127.0.0.1")
     ivy = os.environ.get("SPARK_JARS_IVY", str(ROOT / ".ivy2"))
     Path(ivy).mkdir(parents=True, exist_ok=True)
     warehouse = ROOT / "lakehouse" / "spark-warehouse"
@@ -37,7 +38,8 @@ def get_spark(app_name: str = "newsdata-lakehouse"):
         .config("spark.ui.showConsoleProgress", "false")
         .config("spark.jars.ivy", ivy)
         .config("spark.sql.warehouse.dir", spark_path(warehouse))
-        .config("spark.driver.host", "localhost")
+        .config("spark.driver.host", os.environ.get("SPARK_DRIVER_HOST", "127.0.0.1"))
+        .config("spark.driver.bindAddress", "127.0.0.1")
         .config("spark.driver.extraLibraryPath", hadoop_bin)
     )
     spark = configure_spark_with_delta_pip(builder).getOrCreate()

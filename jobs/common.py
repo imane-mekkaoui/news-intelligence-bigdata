@@ -4,6 +4,28 @@ import os
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def load_env_file(env_path: Path | None = None) -> None:
+    """Charge un fichier .env sans écraser les variables déjà définies."""
+    target = env_path or (ROOT / ".env")
+    if not target.exists():
+        return
+    for raw_line in target.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        key = key.strip()
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in ('"', "'"):
+            value = value[1:-1]
+        if key:
+            os.environ.setdefault(key, value)
+
+
+load_env_file()
+
 DATA_DIR = ROOT / "data" / "newsdata"
 QUALITY_DIR = Path(os.environ.get("QUALITY_DIR", ROOT / "lakehouse" / "quality"))
 MINIO_ENDPOINT = os.environ.get("MINIO_ENDPOINT", "http://localhost:9000" if not (Path("/.dockerenv").exists() or os.environ.get("RUNNING_IN_DOCKER") == "1") else "http://minio:9000")
@@ -27,6 +49,7 @@ CONNECT_CONFIG = ROOT / "connect" / "news-cdc.json"
 CDC_TOPIC = "news.public.source_articles"
 
 CORPUS = "newsdata"
+API_CORPUS = "newsdata_api"
 CORPUS_CITATION = (
     "NewsData.io free datasets. CSV, licence CC BY 4.0. "
     "https://github.com/newsdataapi/newsdata.io-free-datasets"
