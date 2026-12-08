@@ -48,12 +48,6 @@ python -m jobs.gold_olap
 
 Cette commande écrit le schéma en étoile et les opérations OLAP (slice, dice, drill-down, roll-up, classement, agrégation).
 
-## Machine Learning
-
-Le module Spark MLlib est le notebook `notebooks/machine_learning_mllib.ipynb`, noyau **Python (explodata)**.
-
-Il entraîne Logistic Regression, Naive Bayes et Random Forest sur le TF-IDF du titre et du chapô, enregistre les métriques dans MLflow, puis ajoute un clustering et une prévision du volume horaire. Les tables partent dans `gold/ml_*`.
-
 | Service | Accès | Identifiants |
 |---|---|---|
 | Kafka | localhost:29092 | — |
