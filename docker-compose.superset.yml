@@ -1,0 +1,28 @@
+services:
+  superset:
+    build:
+      context: .
+      dockerfile: Dockerfile.superset
+    container_name: bigdata-superset
+    restart: unless-stopped
+    ports:
+      - "8088:8088"
+    environment:
+      SUPERSET_SECRET_KEY: "news_intelligence_superset_secret_key_2026"
+      SQLALCHEMY_DATABASE_URI: "sqlite:////app/superset_home/superset.db"
+      TALISMAN_ENABLED: "false"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - superset_home:/app/superset_home
+    command:
+      - /bin/bash
+      - -c
+      - |
+        superset db upgrade &&
+        superset fab create-admin --username admin --firstname Admin --lastname User --email admin@example.com --password admin || true &&
+        superset init &&
+        gunicorn --bind 0.0.0.0:8088 --workers 2 --worker-class gthread --timeout 120 "superset.app:create_app()"
+
+volumes:
+  superset_home:

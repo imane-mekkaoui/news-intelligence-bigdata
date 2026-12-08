@@ -2,7 +2,7 @@
 venv/
 .venv/
 env/
-
+ 
 # Cache Python
 __pycache__/
 *.py[cod]
@@ -40,3 +40,16 @@ Thumbs.db
 # Lakehouse local et dépendances Spark
 lakehouse/
 .ivy2/
+!.env.example
+
+# MLflow local
+mlruns/
+mlartifacts/
+mlflow.db
+
+# Instantane local du lakehouse initial (lourd, reconstructible)
+backups/
+
+# Journaux Airflow et sauvegardes MLflow
+airflow_logs/
+mlflow.db.*
