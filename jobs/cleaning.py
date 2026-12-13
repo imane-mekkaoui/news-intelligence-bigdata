@@ -3,6 +3,7 @@
 import pandas as pd
 
 from jobs.common import CORPUS
+from jobs.governance_rgpd import mask_pii_text
 from jobs.text_features import (
     article_id,
     choose_description,
@@ -50,7 +51,7 @@ def clean_records(raw: pd.DataFrame) -> tuple:
     kept = []
     rejected = []
     for _, row in raw.iterrows():
-        title = clean_text(_field(row, "title"))
+        title = mask_pii_text(clean_text(_field(row, "title")))
         link = normalize_link(_field(row, "link"))
         source_name = clean_text(_field(row, "source_id") or _field(row, "source_name"))
         published = pd.to_datetime(_field(row, "pubDate") or _field(row, "published_at"), errors="coerce", utc=True)
@@ -59,6 +60,7 @@ def clean_records(raw: pd.DataFrame) -> tuple:
             _field(row, "content"),
             _field(row, "full_description"),
         )
+        description = mask_pii_text(description)
         source_category = _field(row, "source_category") or _field(row, "theme_label")
         reason = ""
         if len(title) < 2:
@@ -90,7 +92,7 @@ def clean_records(raw: pd.DataFrame) -> tuple:
             "title": title,
             "description": description,
             "description_source": description_source,
-            "text": clean_text(f"{title} {description}"),
+            "text": mask_pii_text(clean_text(f"{title} {description}")),
             "theme": source_category,
             "source_category": source_category,
             "source_name": source_name,

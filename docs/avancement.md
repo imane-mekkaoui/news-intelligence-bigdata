@@ -4,12 +4,57 @@ Plateforme de veille sur l'actualité. Architecture **Lambda**. Données NewsDat
 
 Dépôt : https://github.com/imane-mekkaoui/news-intelligence-bigdata
 
-Mise à jour : **8 décembre 2026, 21:40**. Deux niveaux de fraîcheur coexistent en ce moment :
+Mise à jour : **13 décembre 2026**. Cette mise à jour vérifie directement le dépôt, les tables Delta et PostgreSQL. Deux niveaux de fraîcheur historiques sont conservés ci-dessous :
 
 - **Bronze et Silver** viennent du run manuel de 21:01 (Silver version 12, **21 583 articles**).
 - **Gold** (cube, réconciliation, schéma en étoile et les 9 tables OLAP) a été construit sur Silver version 11 (**21 565 articles**). Le `gold_cube` du run de 21:01 a été arrêté à la main ; les 18 derniers articles API ne sont donc pas encore dans Gold.
 
 Les chiffres Gold ci-dessous sont donc à 21 565, ceux de Silver à 21 583.
+
+## Vérification complète de l'existant & mise à jour du 13 décembre 2026
+
+Cette section fait foi pour la passation. Elle reprend l'historique ci-dessus sans le remplacer, puis indique les états réellement vérifiés dans le dépôt et PostgreSQL.
+
+### Synchronisation Gold & PostgreSQL
+
+- **Silver** : `lakehouse/silver/articles` contient **21 315 articles**.
+- **Gold** : `lakehouse/gold/fact_news` contient **21 315 lignes**, `lakehouse/gold/dim_sentiment` contient **4 modalités** et `lakehouse/gold/articles_sentiment` contient **19 809 prédictions**.
+- **PostgreSQL `news_dw`** : le schéma `gold` contient actuellement **27 objets**, dont les tables Gold et les cinq vues de restitution définies dans `sql/gold_bi.sql`.
+- Comptages vérifiés directement dans PostgreSQL : `gold.fact_news = 21 315`, `gold.dim_sentiment = 4`, `gold.articles_sentiment = 19 809`.
+- [jobs/export_gold_to_postgres.py](jobs/export_gold_to_postgres.py) résout désormais les chemins Delta depuis la racine du dépôt, rafraîchit les tables existantes par `TRUNCATE/INSERT`, préserve les vues et permissions, ajoute les nouvelles colonnes entrantes de façon nullable et refuse explicitement une migration de schéma incompatible.
+- Les premières tentatives d'export ont permis de contrôler les premières tables présentes, puis le premier export complet a été confirmé dans PostgreSQL. Le réexport du 13 décembre a aussi été terminé : les tables finales `dim_sentiment`, `fact_news` et `articles_sentiment` sont présentes et synchronisées.
+- Les cinq vues SQL sont créées : `v_sentiment_by_theme`, `v_sentiment_daily`, `v_daily_trends`, `v_speed_hourly` et `v_media_by_country`.
+- Les vues `v_sentiment_by_theme` et `v_daily_trends` totalisent chacune les 21 315 faits Gold. `v_speed_hourly` est vide avec les données actuelles : aucun article Speed actif n'est présent dans les lignes vérifiées.
+
+### Machine Learning, sentiment et modèle en étoile
+
+- [jobs/ml_sentiment.py](jobs/ml_sentiment.py) utilise les colonnes réelles de Silver `theme`, `source_name` et `published_at`. Les anciennes références `category`, `source_id` et `pubDate` ne sont plus utilisées pour la sélection des colonnes finales.
+- [jobs/gold_olap.py](jobs/gold_olap.py) charge les prédictions de `gold/articles_sentiment`, joint `article_id` à Silver, puis associe le libellé du sentiment à `dim_sentiment` avant d'alimenter `fact_news.sentiment_id`.
+- Répartition vérifiée dans `fact_news.sentiment_id` :
+  - `0` — non classé : **1 506 articles** ;
+  - `1` — positive : **5 563 articles** ;
+  - `2` — neutral : **8 566 articles** ;
+  - `3` — negative : **5 680 articles**.
+- Les 21 315 articles sont donc comptés une fois dans la répartition, même si 1 506 restent associés au statut `non classe`.
+
+### Gouvernance, RGPD et sécurité PostgreSQL
+
+- [jobs/governance_rgpd.py](jobs/governance_rgpd.py) a été lancé pour générer le catalogue de données `lakehouse/governance/data_catalog.json` (25 tables), le rapport PII `lakehouse/governance/rgpd_audit_report.json` et le journal d'effacement `lakehouse/governance/erasure_audit.jsonl`.
+- Le premier lancement du script a produit les artefacts RGPD plus tôt dans la journée. La génération a ensuite été confirmée avec le catalogue, le rapport PII et le journal de simulation.
+- Le masquage PII est intégré à [jobs/cleaning.py](jobs/cleaning.py) avant l'écriture Silver. Sur les 21 315 lignes Silver vérifiées après masquage : **0 email, 0 téléphone, 0 adresse IP détectés** ; aucune colonne PII directe n'est présente dans les colonnes Silver.
+- Le script prend désormais `RGPD_SALT` depuis l'environnement ou `.env`, sans sel de repli codé en dur. La rétention Delta propose dry-run et exécution, lit les dates des lignes, applique le délai VACUUM configuré et signale les tables sans timestamp exploitable.
+- La simulation `--erase-source "bbc"` identifie **21 articles** dans Silver, sans suppression. Aucun `--execute` n'a été lancé pour l'effacement ou la rétention.
+- Le dry-run de rétention indique que les données Gold datées de 2021 dépassent la limite déclarée de 3 ans. Cette observation ne vaut pas autorisation de purge.
+- Le rôle `bi_reader` existe dans PostgreSQL. Il peut utiliser le schéma `gold` et lire `gold.fact_news` ; il n'a pas le droit d'insérer dans cette table. `public.source_articles` n'existe pas dans la base actuelle, mais le script `sql/bi_reader.sql` prévoit sa révocation explicite si la table est créée.
+- Les tests ciblés RGPD et de non-régression passent : **18 tests**.
+
+### Préparation BI Superset & Grafana
+
+- [sql/gold_bi.sql](../sql/gold_bi.sql) contient les cinq vues SQL nécessaires aux sentiments, tendances quotidiennes, Speed horaire et médias par pays. Elles sont créées dans PostgreSQL.
+- [sql/bi_reader.sql](../sql/bi_reader.sql) contient les commandes exactes de création du rôle, des droits `USAGE/SELECT` et des privilèges par défaut.
+- [docker-compose.grafana.yml](../docker-compose.grafana.yml), [grafana/](../grafana/) et le dashboard JSON sont ajoutés. Le datasource provisionné utilise `news_dw` avec `bi_reader`.
+- Superset n'est pas démarré actuellement. PostgreSQL est seul démarré parmi les conteneurs BI vérifiés à la passation. La publication, les datasets des nouvelles vues et le passage de la connexion de `admin` à `bi_reader` restent manuels.
+- MinIO n'est pas démarré actuellement ; la copie distante des données Lakehouse n'est donc pas vérifiée.
 
 ## Ce qui a changé depuis la version précédente
 
@@ -155,7 +200,7 @@ Détail complet : [`delta_iceberg.md`](delta_iceberg.md).
 
 ### MLOps : Airflow
 
-DAG `news_lakehouse_pipeline`, toutes les 6 heures : `fetch_news_api` → `cdc_to_bronze` → `build_lakehouse` → (`gold_cube`, `gold_olap`) → `gold_ready` → `ml_train` → `ml_sentiment`.
+DAG `news_lakehouse_pipeline`, toutes les 6 heures : `fetch_news_api` → `cdc_to_bronze` → `build_lakehouse` → ([`gold_cube`, `ml_train`] → `ml_sentiment` → `gold_olap`). Cette dépendance permet de faire précéder la construction OLAP par les prédictions de sentiment.
 
 Airflow a été **redémarré vers 20:10** après son arrêt de 18:10 (code 137). Depuis :
 
@@ -164,31 +209,46 @@ Airflow a été **redémarré vers 20:10** après son arrêt de 18:10 (code 137)
 
 **Correction MLflow** : avant la 3ᵉ tentative, les dossiers d'artefacts des trois expériences ont été réécrits dans `mlflow.db` avec le chemin du conteneur (`file:///opt/airflow/project/mlruns/<id>`). L'ancienne base est gardée dans `mlflow.db.win.bak`. Conséquence : MLflow est maintenant prévu pour Airflow. Lancé en local sous Windows, `ml_train` n'écrirait plus ses artefacts dans le dossier `mlruns/` du projet.
 
+**Synchronisation du 13 décembre 2026** : Silver et Gold ont chacun 21 315 articles. `gold_olap` a reconstruit toutes les dimensions et agrégats, dont `fact_news` (21 315 faits) et `dim_sentiment` (4 modalités). L'export PostgreSQL a mis à jour les 22 tables Gold ; `articles_sentiment` contient 19 809 prédictions (1 506 articles non classés). Les cinq vues BI sont créées et lisibles par `bi_reader`. MinIO était indisponible : la publication distante n'est pas vérifiée.
+
 ### Gouvernance et RGPD
 
 Présentation : [`GOUVERNANCE_RGPD.md`](GOUVERNANCE_RGPD.md). Détail technique : [`architecture.md`](architecture.md), section 7.
 
-- `jobs/governance_rgpd.py` est **écrit et testé** (13 tests passent), mais **n'a pas encore été lancé** : le dossier `lakehouse/governance/` n'existe pas encore.
-- Ce qu'il produira : un catalogue de toutes les tables Delta (couche, classification, base légale, durée de conservation, versions, lignes, colonnes) avec le lignage en 5 étapes, un rapport d'audit des données personnelles, et un journal des demandes d'effacement.
-- Résultat attendu, d'après une simulation en lecture seule du 8 décembre :
-  - aucune colonne nominative dans Silver ;
-  - 54 adresses email dans les textes de Silver ;
-  - 40 « téléphones » et 20 « IP », qui sont tous des faux positifs ;
-  - l'effacement simulé `--erase-source "bbc"` touchera 21 articles.
+- `jobs/governance_rgpd.py` est **écrit, testé** (13 tests) et exécuté en lecture seule. Le catalogue des 25 tables Delta, le rapport d'audit PII et le journal de simulation d'effacement sont générés dans `lakehouse/governance/`.
+- Audit après masquage : 0 email, 0 téléphone et 0 adresse IP détectés dans Silver. La simulation `--erase-source bbc` identifie 21 articles sans les supprimer. Les chiffres précédents (54 emails et faux positifs) sont historiques.
+- Le dry-run de rétention indique que les données 2021 dépassent la limite déclarée de 3 ans en Gold (dont 21 315 faits). **Aucune purge n'a été exécutée** : l'effacement effectif supprimerait ces données analytiques et doit être approuvé après validation de la politique.
 - Minimisation vérifiée : Bronze batch garde 9 913 noms d'auteurs (`creator`), qui ne passent ni dans Silver ni dans Gold.
-- **Rôle PostgreSQL `bi_reader`** (lecture seule sur `gold`) : pas encore créé. La commande corrigée est dans [`execution.md`](execution.md), section 9. Elle a été vérifiée dans une transaction annulée : lecture de `gold` autorisée, droits conservés quand une table est recréée, `public.source_articles` refusé.
+- **Rôle PostgreSQL `bi_reader`** : créé et testé en lecture sur `gold.fact_news` et les vues BI. Son mot de passe n'est pas défini. `public.source_articles` n'existe pas dans cette base ; le script révoquera explicitement ses droits si la table est créée.
 
 ### Tests
 
-6 fichiers, 31 tests dans `tests/` : collecteur API (réponses simulées, erreurs HTTP, pagination), insertion PostgreSQL, consommateur CDC (commit uniquement après écriture), non-régression batch / Silver / qualité, pipeline ML, gouvernance et RGPD (13 tests). Le 8 décembre, les 17 tests « historiques » hors ML passent, ainsi que les 13 tests de gouvernance (`test_ml_pipeline` demande Spark et n'a pas été relancé).
+Les tests ciblés RGPD et non-régression passent : 18 tests le 13 décembre 2026. Avertissement restant : PySpark ne prend pas encore entièrement en charge pandas 3.
 
 ## Problèmes connus
 
-1. **Le dashboard Superset mélange deux versions de Gold.** Dans le lakehouse, les 9 tables OLAP sont à jour depuis 20:24. Mais l'export vers PostgreSQL date de 19:58 : les 5 tables OLAP de `gold` comptent encore 21 417 articles (`olap_rollup` a 9 lignes au lieu de 10), alors que `indicateurs` et `reconciliation` en comptent 21 565. Sur le dashboard, le camembert par rubrique ne tombe donc pas sur le même total que « Total Articles Validés ». **Solution** : relancer `python -m jobs.export_gold_to_postgres`, puis rafraîchir le dashboard.
-2. **Gold est en retard d'une version sur Silver.** Le `gold_cube` du run manuel de 21:01 a été marqué en échec à la main : Silver version 12 (21 583 articles) n'est pas encore dans Gold (21 565). **Solution** : relancer `gold_cube` et `gold_olap` (bouton « Clear » sur ces tâches dans Airflow, ou `python -m jobs.gold_cube` puis `python -m jobs.gold_olap`), puis l'export PostgreSQL. Le prochain run planifié le fera aussi.
+### Vérification des anciens points « Pas encore fait » et des problèmes connus
+
+| Ancien point | État vérifié le 13 décembre 2026 |
+|---|---|
+| 1 — mélange de versions Gold dans Superset | **Corrigé sur les données** : Silver, Gold `fact_news` et PostgreSQL `gold.fact_news` comptent chacun 21 315 articles. |
+| 2 — Gold en retard sur Silver | **Corrigé** : Gold a été reconstruit sur le Silver courant et réexporté vers PostgreSQL. |
+| 3 — MLflow partagé entre Docker et Windows | **Partiellement résolu** : MLflow est prévu pour le conteneur. Le partage de `mlflow.db` reste une limite ; lancer le ML depuis Airflow reste recommandé. |
+| 4 — 26 octobre disparu de Silver | **Non corrigé** : les archives sont arrêtées au modèle actuel et le chemin Speed vient désormais de l'API. |
+| 5 — colonnes ML sentiment absentes | **Corrigé** : le script utilise `theme`, `source_name` et `published_at` ; le lien étoile est en place avec `dim_sentiment` et `fact_news.sentiment_id`. |
+| 6 — dépendances ML non listées | **Non corrigé** : `vaderSentiment`, `boto3` et `pyiceberg` ne sont pas tous déclarés dans `requirements.txt`. |
+| 7 — articles API déséquilibrés | **Non corrigé** : les données API restent déséquilibrées et la performance du modèle de rubrique reste limitée. |
+| 8 — journaux Spark bruyants | **Limite sans blocage vérifiée** : les avertissements pandas et erreurs BlockManager ont été observés, mais les tâches OLAP concernées se sont terminées avec des résultats écrits. |
+| 9 — copie MinIO complète | **Non corrigé** : MinIO n'est pas démarré dans l'état actuel ; aucune publication distante n'est vérifiée. |
+| 10 — place disque et VACUUM | **Non corrigé** : la conservation physique du time travel reste une question d'exploitation et de place disque. |
+| 11 — références Iceberg incorrectes | **Non corrigé** : `jobs/iceberg_lakehouse.py` nécessite une vérification avec les colonnes réelles de Silver avant une nouvelle reconstruction. |
+| 12 — identifiants en clair | **Partiellement corrigé** : `.env.example` contient les nouvelles variables BI/RGPD, mais les secrets réels restent à définir et les identifiants de démonstration existants restent à sécuriser. |
+| 13 — gouvernance incomplète | **Très avancé** : masquage actif, audit, catalogue, retenue dry-run, simulation d'effacement et rôle `bi_reader` sont en place. L'effacement multi-couches reste à finaliser. |
+
+1. **Versions Silver/Gold/PostgreSQL** : corrigé le 13 décembre 2026. Silver, Gold `fact_news` et PostgreSQL `gold.fact_news` comptent chacun 21 315 articles ; les tables OLAP ont été reconstruites et réexportées.
 3. **MLflow est réglé pour le conteneur seulement.** `ml_train` réussit de nouveau dans Airflow depuis que `mlflow.db` pointe vers `/opt/airflow/project/mlruns`. Mais la base reste partagée entre Windows et Docker : un run lancé en local sous Windows enregistrerait ses artefacts hors du projet, et une expérience recréée sous Windows remettrait un chemin `C:/…` qui casserait Airflow. Il faut lancer le ML uniquement depuis Airflow, ou séparer les bases (serveur MLflow dans Docker Compose). Les 9 anciens runs `FAILED` restent visibles dans MLflow.
 4. **Le 26 octobre 2021 a disparu de Silver.** Les 20 % de CSV les plus récents (5 653 lignes, essentiellement le 26 octobre) passaient autrefois par le chemin speed. Ils ne sont plus chargés nulle part depuis que le speed vient de l'API.
-5. **`ml_sentiment.py`** : il cherche les colonnes `category`, `source_id` et `pubDate`, qui n'existent pas dans Silver (`theme`, `source_name`, `published_at`). La table `gold/articles_sentiment` produite le 8 décembre le confirme : elle n'a que 5 colonnes (`article_id`, `title`, `source_system`, `reference_sentiment`, `predicted_sentiment`), sans rubrique, média ni date. Le script n'alimente pas `dim_sentiment` (toujours 1 ligne), ne copie rien dans MinIO, écarte 1 506 articles en écriture non latine, et son analyse « ai » compte les titres qui contiennent ces deux lettres n'importe où. La table n'est pas encore dans PostgreSQL : il faut relancer `export_gold_to_postgres`.
+5. **Sentiment et modèle en étoile** : les prédictions utilisent les colonnes Silver `theme`, `source_name` et `published_at`. `gold.dim_sentiment` contient quatre modalités, `fact_news.sentiment_id` les relie aux faits et PostgreSQL reçoit aussi les 19 809 lignes de `articles_sentiment`. Les 1 506 articles non scorés gardent la modalité `non classe`. MinIO reste indisponible ; les limites linguistiques du corpus subsistent.
 6. **Dépendances** : `vaderSentiment` n'est installé que dans l'image Airflow. `boto3` et `pyiceberg` sont utilisés sans être listés. Aucun des trois n'est dans `requirements.txt`.
 7. **Articles API déséquilibrés** : sur 268, 131 sont en World Politics et 13 seulement en Health. Le modèle de rubrique, entraîné sur 2021, n'obtient qu'un F1 de 0,31 sur ces articles.
 8. **Journaux Airflow bruyants** : avertissements pandas 3 et erreurs Spark `BlockManagerId ... is null`. Ils ne font pas échouer les tâches.
@@ -196,24 +256,36 @@ Présentation : [`GOUVERNANCE_RGPD.md`](GOUVERNANCE_RGPD.md). Détail technique 
 10. **Place disque** : chaque `Overwrite` garde les anciens fichiers pour le time travel. Bronze batch occupe 513 Mo sur disque pour 38 Mo de données actives. Le VACUUM ne nettoie aujourd'hui que Silver, et seulement les fichiers de plus de 7 jours. Le disque C: a déjà été plein le 8 décembre, et l'image Superset occupe 1,35 Go.
 11. **`jobs/iceberg_lakehouse.py`** sélectionne `category` et `source_id`, qui n'existent pas dans Silver : la table Iceberg produite n'a que 4 colonnes, sans rubrique ni média.
 12. **Identifiants en clair** dans les fichiers Compose (`admin/admin`, `password123`, clé secrète Superset). La clé API reste dans `.env`, qui est exclu de Git.
-13. **Gouvernance : ce que le code ne fait pas encore.**
-    - Le masquage (`mask_pii_text`, `anonymize_dataframe`) n'est appelé par aucun job : les 54 emails restent dans Silver, alors que la classification de Silver dit « pseudonymisée ».
-    - Les durées de conservation sont déclarées, mais rien ne supprime les données une fois le délai passé.
-    - L'effacement réel (`--execute`) ne touche que Silver : il est annulé au `build_lakehouse` suivant, et les données restent dans Bronze, Gold, PostgreSQL, MinIO et l'historique Delta. Sous Windows, il passe aussi un chemin `C:\…` brut à Spark, sans `spark_path()`.
-    - Le sel de pseudonymisation par défaut est écrit dans le code : il faut définir `RGPD_SALT` dans `.env`.
-    - Le lignage du code indique `data/raw` (en réalité `data/newsdata`), et fait partir MLflow de Gold alors que le ML lit Silver.
-    - Superset se connecte encore avec `admin`, pas avec `bi_reader`.
+13. **Gouvernance** : le masquage Silver est actif et vérifié ; `RGPD_SALT` est lu depuis l'environnement ; la rétention Delta prend en charge dry-run et exécution avec délai VACUUM ; les chemins Spark passent par `spark_path()` ; le lignage et les sources ont été corrigés. **Limite restante** : l'effacement complet multi-couches et anti-réingestion n'est pas implémenté. Le rôle `bi_reader` existe, mais il reste à définir son mot de passe et à reconfigurer Superset.
 
-## Pas encore fait
+## Pas encore fait — passation à la collègue
 
-- Reconstruire Gold sur Silver 12, puis relancer l'export PostgreSQL (problèmes 1 et 2). Cet export ajoutera aussi `articles_sentiment` dans PostgreSQL.
-- Corriger les colonnes de `ml_sentiment.py` (problème 5), puis ajouter un graphique de sentiment dans Superset.
-- Relier le sentiment au schéma en étoile (`dim_sentiment`, `fact_news.sentiment_id`).
-- **Restitution** :
-  - dans Superset : publier le dashboard actuel, puis ajouter les vues manquantes (sentiments, médias par pays, temps réel / speed, tendances par jour) ;
-  - monitoring Grafana : rien pour l'instant.
-- **Gouvernance** : lancer `python -m jobs.governance_rgpd` et une simulation d'effacement ; créer le rôle `bi_reader` et y passer Superset ; définir `RGPD_SALT` ; corriger les points du problème 13.
-- **Rapport** (15 à 20 pages), **soutenance** (10 à 15 diapositives) et **fiche de contribution**.
+### Sécurité et RGPD
+
+- Copier `.env.example` vers `.env`, remplacer les valeurs factices et définir `RGPD_SALT`, `BI_READER_PASSWORD` et `GRAFANA_ADMIN_PASSWORD`.
+- Définir le mot de passe réel du rôle PostgreSQL `bi_reader` dans `psql` avec `\password bi_reader`.
+- Le catalogue, le rapport PII et la simulation d'effacement sont déjà générés. Toute purge effective doit rester approuvée : lancer d'abord le dry-run, puis valider l'impact avant `--execute`.
+- Finaliser une procédure d'effacement multi-couches : le script actuel n'efface pas automatiquement Bronze, Gold, PostgreSQL, MinIO, les historiques Delta ou les données réingérées.
+
+### Superset
+
+- Démarrer la stack si nécessaire : `docker compose -f docker-compose.superset.yml up -d --build`.
+- Ouvrir http://localhost:8088 et remplacer la connexion PostgreSQL `admin` par `postgresql+psycopg2://bi_reader:<mot_de_passe>@bigdata-postgres:5432/news_dw`.
+- Ajouter les datasets sur les nouvelles vues `gold.v_sentiment_by_theme`, `gold.v_sentiment_daily`, `gold.v_daily_trends`, `gold.v_speed_hourly` et `gold.v_media_by_country`.
+- Ajouter les graphiques manquants sur les sentiments, les médias par pays, le temps réel / Speed et les tendances quotidiennes.
+- Publier le dashboard « News Intelligence - Lakehouse BI » avec l'interrupteur **Published** et vérifier qu'il affiche les 21 315 articles.
+
+### Grafana
+
+- Renseigner `BI_READER_PASSWORD` et `GRAFANA_ADMIN_PASSWORD`.
+- Démarrer : `docker compose -f docker-compose.grafana.yml up -d`.
+- Ouvrir http://localhost:3000 et vérifier le datasource `News DW (bi_reader)` ainsi que le dashboard `News Intelligence - Monitoring`.
+- Le panneau pays reste limité à la valeur actuelle `non disponible`, faute de donnée source fiable sur le pays.
+
+### Finalisation du dépôt
+
+- Démarrer MinIO et vérifier la publication effective des couches Lakehouse si elle est requise.
+- Finaliser le **rapport de 15 à 20 pages**, les **diapositives de soutenance de 10 à 15 slides** et la **fiche de contribution**.
 
 ## Limites à dire
 

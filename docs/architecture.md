@@ -194,7 +194,8 @@ dim_source ──── fact_news ──── dim_category
 | `dim_date` | date, jour, mois, trimestre, année, heure |
 | `dim_source` | médias (`source_country` = « non disponible ») |
 | `dim_category` | les 5 rubriques |
-| `dim_country`, `dim_sentiment` | une ligne de remplissage ; non alimentées pour l'instant |
+| `dim_country` | ligne « non disponible » : les sources ne fournissent pas le pays |
+| `dim_sentiment` | `non classe`, `positive`, `neutral`, `negative` ; `fact_news.sentiment_id` est relié aux prédictions de `articles_sentiment` quand elles existent |
 | `dim_keyword` + `bridge_news_keyword` | jusqu'à 5 mots-clés par article : les mots les plus longs du titre (4 lettres ou plus, hors mots vides) |
 
 Requêtes OLAP enregistrées en tables Gold :
@@ -231,7 +232,7 @@ Les données n'ont pas de sentiment : le script crée des étiquettes par **supe
 
 1. Étiquetage de chaque article (titre + description) par **VADER** : score `compound` ≥ 0,05 → `positive`, ≤ −0,05 → `negative`, sinon `neutral`. Si une colonne `sentiment` avec au moins 200 valeurs valides existait dans Silver, elle serait utilisée à la place.
 2. Entraînement TF-IDF (10 000 dimensions, `minDocFreq = 3`) + régression logistique (`maxIter = 50`, `regParam = 0.05`) et Naive Bayes, 80/20, suivi dans l'expérience MLflow `news-sentiment-analysis`.
-3. Le meilleur modèle (F1) note tout Silver ; résultat dans `lakehouse/gold/articles_sentiment` (colonnes `article_id`, `title`, `source_system`, `reference_sentiment`, `predicted_sentiment`).
+3. Le meilleur modèle (F1) note les articles textuellement exploitables ; résultat dans `lakehouse/gold/articles_sentiment` avec `article_id`, `title`, `theme`, `source_name`, `published_at`, `source_system`, `reference_sentiment` et `predicted_sentiment`.
 4. Exemple d'analyse par entité : répartition des sentiments pour les titres contenant « apple » et « ai ».
 
 Ce script crée sa propre session Spark et utilise des chemins relatifs : il doit être lancé depuis la racine du projet. Il ne copie pas son résultat dans MinIO. Le modèle apprend à imiter VADER : ses métriques mesurent l'accord avec VADER, pas avec un jugement humain.
@@ -249,7 +250,7 @@ Les deux fichiers Compose sont dans le même dossier : Docker leur donne le mêm
 DAG `news_lakehouse_pipeline` (`dags/news_lakehouse_dag.py`) :
 
 ```
-fetch_news_api → cdc_to_bronze → build_lakehouse → [gold_cube, gold_olap] → gold_ready → ml_train → ml_sentiment
+fetch_news_api → cdc_to_bronze → build_lakehouse → [gold_cube, ml_train → ml_sentiment] → gold_olap
 ```
 
 | Paramètre | Valeur |
@@ -269,7 +270,7 @@ Superset ne sait pas lire les tables Delta du dossier `lakehouse/`. Les tables G
 lakehouse/gold/* (Delta) ──► export_gold_to_postgres.py ──► PostgreSQL news_dw, schéma gold ──► Superset (port 8088)
 ```
 
-- `jobs/export_gold_to_postgres.py` lit chaque table Gold avec Spark, la passe en pandas et l'écrit avec `to_sql` dans `gold.<table>`. La table est remplacée à chaque lancement (`if_exists="replace"`). Tables copiées : `indicateurs`, `reconciliation`, `cube`, `olap_ranking_categories`, `olap_ranking_sources`, `olap_ranking_keywords`, `olap_heures`, `olap_rollup`, `dim_date`, `dim_source`, `dim_category`, `fact_news`, et `articles_sentiment` quand elle existe.
+- `jobs/export_gold_to_postgres.py` lit les tables Gold Delta avec Spark, les passe en pandas et les écrit dans `gold.<table>`. Les tables existantes sont rafraîchies par `TRUNCATE/INSERT`, afin de préserver les vues, droits et dépendances ; un changement de colonnes exige une migration explicite. Sont exportés le cube, la réconciliation, les indicateurs, toutes les dimensions et tables OLAP (y compris les sentiments), ainsi que `articles_sentiment` quand elle existe.
 - Superset tourne dans le conteneur `bigdata-superset` (image `apache/superset:4.1.2` + pilote `psycopg2-binary`). Ses propres métadonnées (utilisateurs, graphiques, dashboards) sont dans une base SQLite, sur le volume Docker `superset_home`. Au démarrage, le conteneur met à jour cette base, crée le compte `admin` s'il n'existe pas, puis lance le serveur web (gunicorn, 2 workers).
 - `docker-compose.superset.yml` est dans le même dossier que les autres fichiers Compose : même projet, donc même réseau. Superset joint PostgreSQL à l'adresse `bigdata-postgres:5432` (nom du conteneur ; `postgres:5432` marche aussi).
 - Contenu actuel de Superset : 1 connexion (`PostgreSQL`, base `news_dw`), 8 datasets sur le schéma `gold`, 8 graphiques regroupés dans le dashboard « News Intelligence - Lakehouse BI » (indicateurs, réconciliation Lambda, cube, répartition par rubrique, top médias, nuage de mots-clés, évolution quotidienne, volume par heure).
@@ -282,12 +283,13 @@ Présentation pour la soutenance : [`GOUVERNANCE_RGPD.md`](GOUVERNANCE_RGPD.md).
 | Fonction | Ce qu'elle fait | Sortie |
 |---|---|---|
 | Catalogue de métadonnées | parcourt toutes les tables Delta de `lakehouse/` et donne pour chacune : couche, classification, base légale, durée de conservation, nombre de versions, fichiers actifs, lignes (statistiques du journal), colonnes et types, colonnes personnelles repérées par leur nom | `lakehouse/governance/data_catalog.json` |
-| Lignage | 5 étapes décrites dans le code (`DATA_LINEAGE`) : CSV → Bronze batch, API → PostgreSQL → Kafka → Bronze speed, Bronze → Silver + rejets, Silver → Gold + Iceberg, Gold → PostgreSQL → Superset | dans le catalogue |
+| Lignage | 6 étapes décrites dans le code (`DATA_LINEAGE`) : CSV → Bronze batch, API → PostgreSQL → Kafka → Bronze speed, Bronze → Silver + rejets, Silver → Gold + Iceberg, Gold → PostgreSQL → Superset, Silver → MLflow + Gold sentiment | dans le catalogue |
 | Audit des données personnelles | sur Silver et Bronze speed : colonnes au nom sensible (`creator`, `author`, `email`, `phone`…), puis recherche par expressions régulières d'emails, de téléphones et d'adresses IPv4 dans `title`, `description`, `text`, `content` | `lakehouse/governance/rgpd_audit_report.json` |
-| Droit à l'effacement (art. 17) | compte les articles d'un média (`--erase-source`) ou d'un article (`--erase-article`) dans Silver. Par défaut c'est une **simulation** ; avec `--execute`, un `DELETE` Delta est lancé sur Silver. Chaque demande est ajoutée au journal, avec la cible pseudonymisée | `lakehouse/governance/erasure_audit.jsonl` |
-| Pseudonymisation et masquage | fonctions `pseudonymize_value` (HMAC-SHA256, sel `RGPD_SALT`, résultat `pseudo_` + 16 caractères), `mask_pii_text` et `anonymize_dataframe` | fonctions réutilisables (non appelées par le pipeline) |
+| Droit à l'effacement (art. 17) | compte les articles d'un média (`--erase-source`) ou d'un article (`--erase-article`) dans Silver. Par défaut c'est une **simulation** ; avec `--execute`, le `DELETE` Delta ne concerne que Silver. L'effacement multi-systèmes reste une opération manuelle à orchestrer. | `lakehouse/governance/erasure_audit.jsonl` |
+| Pseudonymisation et masquage | fonctions `pseudonymize_value` (HMAC-SHA256, sel secret `RGPD_SALT`, résultat `pseudo_` + 16 caractères), `mask_pii_text` et `anonymize_dataframe`. Le nettoyage masque titre, description et texte avant la publication Silver. | `jobs/cleaning.py`, `jobs/governance_rgpd.py` |
+| Rétention | le dry-run compte les lignes Delta expirées avec leur date métier ; `--execute` supprime ces lignes puis applique le délai VACUUM de la couche. Les tables sans timestamp exploitable sont explicitement ignorées. | `--enforce-retention` |
 
-Politique de conservation par couche (`RETENTION_POLICY`) : Bronze 90 jours, rejets 30 jours, Silver 365 jours, Gold 1 095 jours, Iceberg 365 jours. Toute table qui n'est pas sous `bronze/`, `rejects/`, `silver/` ou `iceberg/` est classée Gold. Ces durées sont **déclarées** dans le catalogue : aucun job ne supprime encore les données une fois le délai passé. Le seul nettoyage physique est le VACUUM de Silver (7 jours) lancé par `delta_log_audit.py`.
+Politique de conservation par couche (`RETENTION_POLICY`) : Bronze 90 jours, rejets 30 jours, Silver 365 jours, Gold 1 095 jours, Iceberg 365 jours. Toute table qui n'est pas sous `bronze/`, `rejects/`, `silver/` ou `iceberg/` est classée Gold. La purge est explicite (dry-run par défaut) ; elle ne synchronise pas automatiquement PostgreSQL ni MinIO. Les tables non-Delta ou sans colonne de date exploitable sont rapportées comme ignorées, jamais supprimées selon leur date de fichier.
 
 Ce que contiennent vraiment les couches :
 

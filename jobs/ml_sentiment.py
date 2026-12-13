@@ -139,7 +139,8 @@ def evaluate_predictions(predictions) -> dict:
 
 def analyze_entity_sentiment(df, keyword: str):
     """Filtre les articles mentionnant une entité/entreprise et agrège le sentiment."""
-    subset = df.filter(F.lower(F.col("title")).contains(keyword.lower()))
+    pattern = rf"\b{keyword.lower()}\b"
+    subset = df.filter(F.lower(F.col("title")).rlike(pattern))
     total = subset.count()
     print(f"\n--- Analyse de tonalité pour '{keyword}' ({total} articles dans le titre) ---")
     if total > 0:
@@ -234,7 +235,7 @@ def train_and_evaluate():
 
     # Sélection des colonnes utiles pour la couche Gold / Superset
     cols_to_keep = [
-        c for c in ["article_id", "title", "category", "source_id", "pubDate", "source_system"]
+        c for c in ["article_id", "title", "theme", "source_name", "published_at", "source_system"]
         if c in scored_df.columns
     ]
     gold_sentiment_df = scored_df.select(

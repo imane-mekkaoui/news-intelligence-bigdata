@@ -9,7 +9,7 @@ import json
 import os
 import re
 import sys
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -78,7 +78,7 @@ RETENTION_POLICY: dict[str, dict[str, Any]] = {
 DATA_LINEAGE = [
     {
         "stage": 1,
-        "from": "CSV NewsData.io (data/raw)",
+        "from": "CSV NewsData.io (data/newsdata)",
         "to": "lakehouse/bronze/batch",
         "mechanism": "Spark Batch Ingestion",
     },
@@ -103,14 +103,31 @@ DATA_LINEAGE = [
     {
         "stage": 5,
         "from": "lakehouse/gold/*",
-        "to": "PostgreSQL (gold.*) -> Apache Superset / MLflow",
-        "mechanism": "Export BI + Spark MLlib + RBAC lecture seule",
+        "to": "PostgreSQL (gold.*) -> Apache Superset",
+        "mechanism": "Export BI + RBAC lecture seule",
+    },
+    {
+        "stage": 6,
+        "from": "lakehouse/silver/articles",
+        "to": "MLflow + lakehouse/gold/articles_sentiment",
+        "mechanism": "Entrainement ML / Sentiment sur Silver",
     },
 ]
 
 
 def _get_salt() -> str:
-    return os.environ.get("RGPD_SALT", "news-intelligence-rgpd-salt-2026")
+    salt = os.environ.get("RGPD_SALT", "").strip()
+    if not salt:
+        env_file = ROOT / ".env"
+        if env_file.exists():
+            for line in env_file.read_text(encoding="utf-8").splitlines():
+                line = line.strip()
+                if line.startswith("RGPD_SALT="):
+                    salt = line.split("=", 1)[1].strip().strip('"').strip("'")
+                    break
+    if not salt:
+        raise ValueError("RGPD_SALT manquant : configurez RGPD_SALT dans .env.")
+    return salt
 
 
 def pseudonymize_value(value: Any, salt: str | None = None) -> str:
@@ -347,7 +364,8 @@ def handle_erasure_request(
 
         spark = get_spark("NewsIntelligence-RGPD-Erasure")
         try:
-            dt = DeltaTable.forPath(spark, str(silver_dir))
+            from jobs.common import spark_path
+            dt = DeltaTable.forPath(spark, spark_path(silver_dir))
             if article_id:
                 safe_val = article_id.replace("'", "''")
                 dt.delete(f"article_id = '{safe_val}'")
@@ -363,16 +381,184 @@ def handle_erasure_request(
         dry_run=not execute,
         affected_rows=affected,
     )
+def mask_silver_pii(lakehouse_dir: Path = LAKEHOUSE_DIR, salt: str | None = None) -> dict[str, Any]:
+    """Applique la pseudonymisation des colonnes PII et le masquage texte sur silver/articles."""
+    silver_dir = lakehouse_dir / "silver" / "articles"
+    if not (silver_dir / "_delta_log").exists():
+        raise FileNotFoundError(f"Table Silver absente : {silver_dir}")
 
+    info = _read_delta_active_info(silver_dir)
+    frames = [pq.read_table(p).to_pandas() for p in info["active_paths"]]
+    df = pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
+
+    masked_df = anonymize_dataframe(df, salt=salt)
+
+    from jobs.common import spark_path
+    from jobs.spark_session import get_spark
+
+    spark = get_spark("NewsIntelligence-RGPD-MaskSilver")
+    try:
+        sdf = spark.createDataFrame(masked_df)
+        sdf.write.format("delta").mode("overwrite").option("overwriteSchema", "true").save(
+            spark_path(silver_dir)
+        )
+    finally:
+        spark.stop()
+
+    return {
+        "table": "silver/articles",
+        "rows_processed": int(len(masked_df)),
+        "columns": list(masked_df.columns),
+    }
+def enforce_retention_policy(
+    lakehouse_dir: Path = LAKEHOUSE_DIR,
+    execute: bool = False,
+) -> dict[str, Any]:
+    """Supprime les lignes Delta expirées et conserve le délai de time travel configuré."""
+    now = datetime.now(timezone.utc)
+    report: dict[str, Any] = {
+        "evaluated_at": now.isoformat(),
+        "mode": "EXECUTE" if execute else "DRY-RUN",
+        "policies": RETENTION_POLICY,
+        "actions": [],
+        "downstream_refresh_required": execute,
+    }
+
+    date_columns = {
+        "bronze": ("ingest_ts", "inserted_at"),
+        "rejects": ("ingest_ts", "pubDate"),
+        "silver": ("ingest_ts", "ingestion_timestamp"),
+        "gold": ("date_jour", "published_at", "date_id"),
+    }
+    spark = None
+
+    try:
+        for layer_name, policy in RETENTION_POLICY.items():
+            retention_days = int(policy.get("retention_days", 0))
+            if retention_days <= 0:
+                continue
+            cutoff = now - timedelta(days=retention_days)
+            layer_dir = lakehouse_dir / layer_name
+            if layer_name == "iceberg":
+                report["actions"].append({
+                    "layer": layer_name,
+                    "retention_days": retention_days,
+                    "cutoff": cutoff.isoformat(),
+                    "status": "skipped",
+                    "reason": "iceberg_retention_requires_catalog_maintenance",
+                })
+                continue
+            delta_logs = sorted(layer_dir.rglob("_delta_log")) if layer_dir.exists() else []
+            if not delta_logs:
+                report["actions"].append({
+                    "layer": layer_name,
+                    "retention_days": retention_days,
+                    "cutoff": cutoff.isoformat(),
+                    "status": "skipped",
+                    "reason": "no_delta_tables",
+                })
+                continue
+
+            for delta_log in delta_logs:
+                table_dir = delta_log.parent
+                info = _read_delta_active_info(table_dir)
+                columns = {column["name"] for column in info["columns"]}
+                date_column = next(
+                    (name for name in date_columns.get(layer_name, ()) if name in columns),
+                    None,
+                )
+                action: dict[str, Any] = {
+                    "table": table_dir.relative_to(lakehouse_dir).as_posix(),
+                    "layer": layer_name,
+                    "retention_days": retention_days,
+                    "cutoff": cutoff.isoformat(),
+                    "date_column": date_column,
+                    "expired_count": 0,
+                    "status": "skipped",
+                }
+
+                if date_column is None:
+                    action["reason"] = "no_supported_record_timestamp"
+                    report["actions"].append(action)
+                    continue
+
+                values = [
+                    pq.read_table(path, columns=[date_column])[date_column].to_pandas()
+                    for path in info["active_paths"]
+                ]
+                raw_values = pd.concat(values, ignore_index=True) if values else pd.Series(dtype="object")
+                if date_column == "date_id":
+                    parsed = pd.to_datetime(
+                        raw_values.astype("string").str.slice(0, 8),
+                        format="%Y%m%d",
+                        errors="coerce",
+                        utc=True,
+                    )
+                else:
+                    parsed = pd.to_datetime(raw_values, errors="coerce", utc=True)
+                expired_count = int((parsed < cutoff).sum())
+                action["expired_count"] = expired_count
+                action["status"] = "would_delete" if expired_count else "current"
+
+                if execute and expired_count:
+                    from delta.tables import DeltaTable
+                    from pyspark.sql import functions as F
+                    from jobs.common import spark_path
+                    from jobs.spark_session import get_spark
+
+                    if spark is None:
+                        spark = get_spark("NewsIntelligence-Retention")
+                    if date_column == "date_id":
+                        date_expr = F.to_date(
+                            F.substring(F.col(date_column).cast("string"), 1, 8),
+                            "yyyyMMdd",
+                        )
+                    else:
+                        date_expr = F.to_date(F.to_timestamp(F.col(date_column)))
+                    DeltaTable.forPath(spark, spark_path(table_dir)).delete(
+                        date_expr < F.lit(cutoff.date().isoformat()).cast("date")
+                    )
+                    vacuum_hours = float(policy.get("vacuum_hours", 168))
+                    DeltaTable.forPath(spark, spark_path(table_dir)).vacuum(vacuum_hours)
+                    action["status"] = "deleted"
+                    action["vacuum_hours"] = vacuum_hours
+
+                report["actions"].append(action)
+    finally:
+        if spark is not None:
+            spark.stop()
+
+    return report
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Gouvernance Lakehouse & Conformite RGPD")
     parser.add_argument("--erase-source", type=str, default=None, help="Source a effacer (Art. 17)")
     parser.add_argument("--erase-article", type=str, default=None, help="Article ID a effacer (Art. 17)")
     parser.add_argument("--execute", action="store_true", help="Applique reellement la suppression Delta")
+    parser.add_argument("--mask-silver", action="store_true", help="Masque les PII dans silver/articles")
+    parser.add_argument(
+        "--enforce-retention",
+        action="store_true",
+        help="Applique la politique de retention (utiliser --execute pour supprimer)",
+    )
     args = parser.parse_args()
 
     GOVERNANCE_DIR.mkdir(parents=True, exist_ok=True)
+
+    if args.erase_source or args.erase_article:
+        audit_entry = handle_erasure_request(
+            source_name=args.erase_source,
+            article_id=args.erase_article,
+            execute=args.execute,
+        )
+        mode = "EXECUTE" if args.execute else "DRY-RUN"
+        print(f"[OK] Droit a l'oubli ({mode}) : {audit_entry}")
+    if args.mask_silver:
+        mask_res = mask_silver_pii()
+        print(f"[OK] Masquage Silver applique : {mask_res}")
+    if args.enforce_retention:
+        ret_res = enforce_retention_policy(execute=args.execute)
+        print(f"[OK] Retention RGPD : {ret_res}")
 
     catalog = build_data_catalog()
     catalog_path = GOVERNANCE_DIR / "data_catalog.json"
@@ -390,15 +576,6 @@ def main() -> None:
             f"emails={stats['text_emails_detected']} | phones={stats['text_phones_detected']} | "
             f"ips={stats['text_ips_detected']}"
         )
-
-    if args.erase_source or args.erase_article:
-        audit_entry = handle_erasure_request(
-            source_name=args.erase_source,
-            article_id=args.erase_article,
-            execute=args.execute,
-        )
-        mode = "EXECUTE" if args.execute else "DRY-RUN"
-        print(f"[OK] Droit a l'oubli ({mode}) : {audit_entry}")
 
 
 if __name__ == "__main__":

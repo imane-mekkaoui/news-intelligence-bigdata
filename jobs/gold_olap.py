@@ -101,6 +101,14 @@ OLAP_SQL = {
         ORDER BY nb_articles DESC
         LIMIT 20
     """,
+    "olap_sentiments": """
+        SELECT st.sentiment_label, c.category_name, SUM(f.article_count) AS nb_articles
+        FROM fact_news f
+        JOIN dim_sentiment st ON f.sentiment_id = st.sentiment_id
+        JOIN dim_category c ON f.category_id = c.category_id
+        GROUP BY st.sentiment_label, c.category_name
+        ORDER BY nb_articles DESC
+    """,
 }
 
 
@@ -147,9 +155,14 @@ def build_star(spark):
         ["country_id", "country_name", "region"],
     )
     dim_sentiment = spark.createDataFrame(
-        [(0, "non classe")],
-        ["sentiment_id", "sentiment_label"],
-    ).withColumn("sentiment_score", F.lit(None).cast("double"))
+        [
+            (0, "non classe", None),
+            (1, "positive", 1.0),
+            (2, "neutral", 0.0),
+            (3, "negative", -1.0),
+        ],
+        ["sentiment_id", "sentiment_label", "sentiment_score"],
+    )
 
     tokens = (
         dated.select("article_id", F.explode(F.split(F.lower(F.col("title")), r"[^\p{L}\p{N}]+")).alias("keyword"))
@@ -172,16 +185,33 @@ def build_star(spark):
         F.col("article_id").alias("news_id"), "keyword_id"
     )
 
+    sentiment_path = GOLD / "articles_sentiment"
+    if (sentiment_path / "_delta_log").exists():
+        sent_df = (
+            spark.read.format("delta")
+            .load(spark_path(sentiment_path))
+            .select("article_id", F.lower(F.col("predicted_sentiment")).alias("sentiment_label"))
+            .dropDuplicates(["article_id"])
+        )
+        dated_with_sent = dated.join(sent_df, "article_id", "left").join(
+            dim_sentiment.select("sentiment_id", "sentiment_label"),
+            "sentiment_label",
+            "left",
+        )
+    else:
+        dated_with_sent = dated.withColumn("sentiment_id", F.lit(0))
+
+
     fact = (
-        dated.join(dim_source, "source_name")
-        .join(dim_category, dated.theme == dim_category.category_name)
+        dated_with_sent.join(dim_source, "source_name")
+        .join(dim_category, dated_with_sent.theme == dim_category.category_name)
         .select(
             F.col("article_id").alias("news_id"),
             "date_id",
             "source_id",
             "category_id",
             F.lit(0).alias("country_id"),
-            F.lit(0).alias("sentiment_id"),
+            F.coalesce(F.col("sentiment_id"), F.lit(0)).alias("sentiment_id"),
             F.lit(1).alias("article_count"),
             F.col("word_count").cast("int").alias("word_count"),
             "ingest_path",

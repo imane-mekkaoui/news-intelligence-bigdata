@@ -1,7 +1,6 @@
 from datetime import datetime, timedelta
 from airflow import DAG
 from airflow.operators.bash import BashOperator
-from airflow.operators.empty import EmptyOperator
 
 PROJECT_DIR = "/opt/airflow/project"
 
@@ -48,8 +47,6 @@ with DAG(
         bash_command=f"cd {PROJECT_DIR} && python -m jobs.gold_olap",
     )
 
-    gold_ready = EmptyOperator(task_id="gold_ready")
-
     ml_train = BashOperator(
         task_id="ml_train",
         bash_command=f"cd {PROJECT_DIR} && python -m jobs.ml_train",
@@ -62,5 +59,6 @@ with DAG(
 
     # Définition du workflow complet
     fetch_news_api >> cdc_to_bronze >> build_lakehouse
-    build_lakehouse >> [gold_cube, gold_olap] >> gold_ready
-    gold_ready >> ml_train >> ml_sentiment
+    build_lakehouse >> [gold_cube, ml_train]
+    ml_train >> ml_sentiment
+    [gold_cube, ml_sentiment] >> gold_olap

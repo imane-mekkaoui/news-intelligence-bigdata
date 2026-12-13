@@ -41,6 +41,7 @@ def get_spark(app_name: str = "newsdata-lakehouse"):
         .config("spark.driver.host", os.environ.get("SPARK_DRIVER_HOST", "127.0.0.1"))
         .config("spark.driver.bindAddress", "127.0.0.1")
         .config("spark.driver.extraLibraryPath", hadoop_bin)
+        .config("spark.jars.repositories", "https://repo.maven.apache.org/maven2")
     )
     spark = configure_spark_with_delta_pip(builder).getOrCreate()
     spark.sparkContext.setLogLevel("ERROR")

@@ -93,13 +93,17 @@ def ensure_dirs() -> None:
 
 
 def ensure_bucket() -> None:
-    client = _s3_client()
-    names = [item["Name"] for item in client.list_buckets().get("Buckets", [])]
-    if MINIO_BUCKET not in names:
-        client.create_bucket(Bucket=MINIO_BUCKET)
-        print(f"Bucket créé : {MINIO_BUCKET}")
-    else:
-        print(f"Bucket présent : {MINIO_BUCKET}")
+    try:
+        client = _s3_client()
+        names = [item["Name"] for item in client.list_buckets().get("Buckets", [])]
+        if MINIO_BUCKET not in names:
+            client.create_bucket(Bucket=MINIO_BUCKET)
+            print(f"Bucket cree : {MINIO_BUCKET}")
+        else:
+            print(f"Bucket present : {MINIO_BUCKET}")
+    except Exception as exc:
+        print(f"[WARN] MinIO indisponible ({exc}) - stockage local utilise.")
+
 
 
 def _s3_client():
@@ -118,19 +122,24 @@ def _s3_client():
 
 def publish_to_minio() -> int:
     """Copie les tables Delta (parquet + journal) dans le bucket MinIO."""
-    client = _s3_client()
-    uploaded = 0
-    for local, prefix in MINIO_PREFIXES.items():
-        if not local.exists():
-            continue
-        for path in local.rglob("*"):
-            if not path.is_file():
+    try:
+        client = _s3_client()
+        uploaded = 0
+        for local, prefix in MINIO_PREFIXES.items():
+            if not local.exists():
                 continue
-            key = f"{prefix}/{path.relative_to(local).as_posix()}"
-            client.upload_file(str(path), MINIO_BUCKET, key)
-            uploaded += 1
-    print(f"MinIO : {uploaded} fichiers dans s3://{MINIO_BUCKET}/")
-    return uploaded
+            for path in local.rglob("*"):
+                if not path.is_file():
+                    continue
+                key = f"{prefix}/{path.relative_to(local).as_posix()}"
+                client.upload_file(str(path), MINIO_BUCKET, key)
+                uploaded += 1
+        print(f"MinIO : {uploaded} fichiers dans s3://{MINIO_BUCKET}/")
+        return uploaded
+    except Exception as exc:
+        print(f"[WARN] Publish MinIO ignore ({exc})")
+        return 0
+
 
 
 def connect_postgres():

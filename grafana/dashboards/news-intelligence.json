@@ -1,0 +1,72 @@
+{
+  "id": null,
+  "uid": "news-lakehouse-monitoring",
+  "title": "News Intelligence - Monitoring",
+  "tags": ["lakehouse", "news"],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "5m",
+  "time": {
+    "from": "now-30d",
+    "to": "now"
+  },
+  "panels": [
+    {
+      "id": 1,
+      "title": "Tendances quotidiennes par rubrique",
+      "type": "timeseries",
+      "gridPos": { "h": 9, "w": 12, "x": 0, "y": 0 },
+      "datasource": { "type": "postgres", "uid": "news-dw" },
+      "targets": [
+        {
+          "refId": "A",
+          "format": "time_series",
+          "rawSql": "SELECT date_jour AS \"time\", category_name AS metric, nb_articles FROM gold.v_daily_trends ORDER BY 1"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "title": "Sentiments par jour",
+      "type": "timeseries",
+      "gridPos": { "h": 9, "w": 12, "x": 12, "y": 0 },
+      "datasource": { "type": "postgres", "uid": "news-dw" },
+      "targets": [
+        {
+          "refId": "A",
+          "format": "time_series",
+          "rawSql": "SELECT date_jour AS \"time\", sentiment_label AS metric, nb_articles FROM gold.v_sentiment_daily ORDER BY 1"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "title": "Flux Speed par heure",
+      "type": "timeseries",
+      "gridPos": { "h": 9, "w": 12, "x": 0, "y": 9 },
+      "datasource": { "type": "postgres", "uid": "news-dw" },
+      "targets": [
+        {
+          "refId": "A",
+          "format": "time_series",
+          "rawSql": "SELECT (date_jour + make_interval(hours => heure)) AS \"time\", nb_articles FROM gold.v_speed_hourly ORDER BY 1"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "title": "Médias par pays (si renseigné)",
+      "type": "table",
+      "gridPos": { "h": 9, "w": 12, "x": 12, "y": 9 },
+      "datasource": { "type": "postgres", "uid": "news-dw" },
+      "targets": [
+        {
+          "refId": "A",
+          "format": "table",
+          "rawSql": "SELECT country_name, source_name, nb_articles FROM gold.v_media_by_country ORDER BY nb_articles DESC LIMIT 50"
+        }
+      ]
+    }
+  ]
+}

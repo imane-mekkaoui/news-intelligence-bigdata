@@ -132,7 +132,7 @@ class TestCatalogueEtAudit(unittest.TestCase):
         self.assertEqual(tables["bronze/batch"]["pii_columns_detected"], ["creator"])
         self.assertEqual(tables["silver/articles"]["pii_columns_detected"], [])
         self.assertEqual(tables["gold/cube"]["retention_days"], 1095)
-        self.assertEqual(len(catalog["lineage"]), 5)
+        self.assertEqual(len(catalog["lineage"]), 6)
         json.dumps(catalog)  # le catalogue doit etre serialisable
 
     def test_audit_pii(self):
@@ -191,6 +191,24 @@ class TestDroitALOubli(unittest.TestCase):
             gov.handle_erasure_request(lakehouse_dir=self.lake)
         with self.assertRaises(FileNotFoundError):
             gov.handle_erasure_request(article_id="a1", lakehouse_dir=self.lake / "absent")
+
+    def test_retention_dry_run_counts_expired_delta_rows_without_deleting_files(self):
+        table = self.lake / "bronze" / "batch"
+        write_fake_delta(
+            table,
+            [pd.DataFrame({
+                "article_id": ["old", "new"],
+                "ingest_ts": ["2020-01-01T00:00:00Z", "2026-12-12T00:00:00Z"],
+            })],
+        )
+
+        report = gov.enforce_retention_policy(self.lake, execute=False)
+
+        bronze_action = next(action for action in report["actions"] if action["table"] == "bronze/batch")
+        self.assertEqual(bronze_action["expired_count"], 1)
+        self.assertEqual(bronze_action["status"], "would_delete")
+        self.assertTrue((table / "part-00000.snappy.parquet").exists())
+        self.assertFalse(report["downstream_refresh_required"])
 
 
 if __name__ == "__main__":

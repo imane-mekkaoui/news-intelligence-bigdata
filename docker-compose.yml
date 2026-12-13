@@ -39,7 +39,7 @@ services:
       - "5432:5432"
 
   minio:
-    image: minio/minio:latest
+    image: bitnami/minio:latest
     container_name: bigdata-minio
     command: server /data --console-address ":9001"
     ports:

@@ -80,6 +80,26 @@ class TestNonRegression(unittest.TestCase):
                 report = run_expectations(silver)
         self.assertTrue(report["success"], f"Echec GX : {report.get('failed_expectations')}")
 
+    def test_silver_cleaning_masks_personal_data_in_text(self):
+        raw = pd.DataFrame([{
+            "title": "Contact editor at editor@example.com",
+            "link": "https://example.com/article",
+            "description": "Call +33 6 12 34 56 78; server 192.168.1.10",
+            "source_id": "example",
+            "pubDate": "2026-12-06T10:00:00Z",
+            "source_category": "Business",
+            "ingest_path": "speed",
+            "source_system": "api",
+        }])
+
+        silver, rejects = clean_records(raw)
+
+        self.assertTrue(rejects.empty)
+        self.assertNotIn("editor@example.com", silver.iloc[0]["title"])
+        self.assertNotIn("+33 6 12 34 56 78", silver.iloc[0]["description"])
+        self.assertNotIn("192.168.1.10", silver.iloc[0]["description"])
+        self.assertNotIn("editor@example.com", silver.iloc[0]["text"])
+
     @unittest.skipUnless(len(list(DATA_DIR.rglob("*.csv"))) >= 5, "CSV historiques absents")
     def test_batch_csv_loader_still_works(self):
         frame = load_articles()

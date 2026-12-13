@@ -67,9 +67,9 @@ python -m jobs.fetch_news_api    # API -> PostgreSQL
 python -m jobs.cdc_to_bronze     # Kafka -> Bronze speed
 python -m jobs.build_lakehouse   # Bronze batch + Silver + Great Expectations + MinIO
 python -m jobs.gold_cube         # cube, réconciliation, indicateurs
-python -m jobs.gold_olap         # schéma en étoile + requêtes OLAP
 python -m jobs.ml_train          # classification de rubrique + MLflow
 python -m jobs.ml_sentiment      # sentiment (VADER + MLlib)
+python -m jobs.gold_olap         # schéma en étoile + requêtes OLAP, avec les sentiments
 ```
 
 **ML : à lancer de préférence depuis Airflow.** Depuis le 8 décembre, `mlflow.db` enregistre les dossiers d'artefacts avec le chemin du conteneur (`file:///opt/airflow/project/mlruns/<id>`). C'est ce qui permet à `ml_train` de réussir sous Airflow. Lancés sous Windows, `ml_train` et `ml_sentiment` n'écriraient plus leurs artefacts dans le dossier `mlruns/` du projet. Et si une expérience est supprimée puis recréée sous Windows, elle reprend un chemin `C:/…` qui refait échouer Airflow (`PermissionError: '/C:'`).
@@ -83,12 +83,12 @@ Autres commandes utiles :
 | `python -m jobs.bronze_delta` | réécrit uniquement Bronze batch |
 | `python -m jobs.delta_log_audit` | audit du journal `_delta_log`, historique, time travel, puis **VACUUM de Silver** (modifie la table) |
 | `python -m jobs.iceberg_lakehouse` | démonstration Apache Iceberg dans `lakehouse/iceberg` (demande `pip install "pyiceberg[sql-sqlite]"`) |
-| `python -m jobs.export_gold_to_postgres` | copie les tables Gold dans PostgreSQL, schéma `gold` (tables remplacées à chaque lancement) |
+| `python -m jobs.export_gold_to_postgres` | copie les tables Gold dans PostgreSQL, schéma `gold` (tables rafraîchies à chaque lancement) |
 | `python -m jobs.governance_rgpd` | catalogue de métadonnées, lignage, audit des données personnelles ; options `--erase-source`, `--erase-article`, `--execute` (voir section 9) |
 
-Ces quatre derniers scripts ne sont pas dans le DAG Airflow. `iceberg_lakehouse` et `export_gold_to_postgres` utilisent des chemins relatifs : il faut les lancer depuis la racine du projet.
+Ces quatre derniers scripts ne sont pas dans le DAG Airflow. `iceberg_lakehouse` utilise des chemins relatifs : il faut le lancer depuis la racine du projet. L'exporteur Gold résout ses chemins Delta à partir de son propre fichier.
 
-`export_gold_to_postgres` lit ses propres variables `PG_HOST`, `PG_PORT`, `PG_DB`, `PG_USER`, `PG_PASSWORD` (par défaut `localhost`, `5432`, `news_dw`, `admin`, `admin`), et non les variables `POSTGRES_*` des autres jobs. Depuis un conteneur, il faut donc définir `PG_HOST=postgres`. Explications : [`delta_iceberg.md`](delta_iceberg.md).
+`export_gold_to_postgres` lit ses propres variables `PG_HOST`, `PG_PORT`, `PG_DB`, `PG_USER`, `PG_PASSWORD` (par défaut `localhost`, `5432`, `news_dw`, `admin`, `admin`), et non les variables `POSTGRES_*` des autres jobs. Dans le conteneur Airflow, utiliser `PG_HOST=host.docker.internal` pour joindre le PostgreSQL exposé sur l'hôte. Explications : [`delta_iceberg.md`](delta_iceberg.md).
 
 ## 5. Lancer avec Airflow
 
@@ -112,23 +112,68 @@ Prérequis : l'infrastructure de l'étape 2 tourne, et la couche Gold a été co
 
 ```bash
 python -m jobs.export_gold_to_postgres                          # Gold (Delta) -> PostgreSQL, schéma gold
+Get-Content sql\gold_bi.sql | docker exec -i bigdata-postgres psql -U admin -d news_dw -v ON_ERROR_STOP=1
 docker compose -f docker-compose.superset.yml up -d --build     # depuis la racine du projet
 ```
+
+Depuis Docker/Airflow, lancer l'export sans l'entrypoint Airflow (utile lorsque sa base de métadonnées n'est pas démarrée) :
+
+```powershell
+docker compose -f docker-compose.airflow.yml run --rm --no-deps --entrypoint python -e PG_HOST=host.docker.internal airflow-webserver -m jobs.export_gold_to_postgres
+```
+
+L'exporteur ajoute les colonnes manquantes de façon nullable sans supprimer les colonnes existantes, puis rafraîchit les lignes dans une transaction. Il préserve ainsi les vues et droits ; une colonne existante obligatoire absente du Delta reste une erreur explicite à migrer manuellement.
 
 Le premier `--build` télécharge l'image Superset, qui est volumineuse : prévoir plusieurs Go libres sur le disque. Au premier démarrage, le conteneur prépare sa base et crée le compte admin, ce qui prend une à deux minutes. Pour suivre l'avancement : `docker logs -f bigdata-superset`.
 
 1. Ouvrir <http://localhost:8088> (identifiant `admin`, mot de passe `admin`).
-2. *Settings → Database Connections → + Database → PostgreSQL*, puis donner l'URI :
+2. Créer d'abord le rôle de lecture seule (section 9), puis *Settings → Database Connections → + Database → PostgreSQL* :
    ```
-   postgresql+psycopg2://admin:admin@bigdata-postgres:5432/news_dw
+   postgresql+psycopg2://bi_reader:<mot_de_passe>@bigdata-postgres:5432/news_dw
    ```
-   C'est l'URI utilisée dans notre Superset. `bigdata-postgres` est le nom du conteneur, et `postgres` (nom du service) fonctionne aussi. Si aucun des deux n'est trouvé, essayer `host.docker.internal:5432`.
+   `bigdata-postgres` est le nom du conteneur, et `postgres` (nom du service) fonctionne aussi. Si aucun des deux n'est trouvé, essayer `host.docker.internal:5432`. Ne pas conserver le compte `admin` pour les outils BI.
 3. *Datasets → + Dataset* : choisir le schéma `gold`, puis une table (par exemple `reconciliation`, `cube`, `fact_news`).
 4. Construire les graphiques et les dashboards à partir de ces datasets.
 
-Ces étapes sont **déjà faites** dans notre instance : base connectée, 8 datasets (`indicateurs`, `reconciliation`, `cube`, `olap_ranking_categories`, `olap_ranking_sources`, `olap_ranking_keywords`, `olap_rollup`, `olap_heures`) et un dashboard « News Intelligence - Lakehouse BI » de 8 graphiques (détail dans [`avancement.md`](avancement.md)). Ils sont enregistrés dans le volume Docker `superset_home` : ils survivent à un redémarrage du conteneur, mais pas à `docker compose -f docker-compose.superset.yml down -v`.
+Historique vérifié : une configuration précédente contenait une base `admin`, 8 datasets (`indicateurs`, `reconciliation`, `cube`, `olap_ranking_categories`, `olap_ranking_sources`, `olap_ranking_keywords`, `olap_rollup`, `olap_heures`) et un dashboard brouillon « News Intelligence - Lakehouse BI » de 8 graphiques (détail dans [`avancement.md`](avancement.md)). Ces éléments n'ont pas été confirmés comme actifs à la passation du 13 décembre : Superset n'est pas démarré. Toute configuration retrouvée dans `superset_home` doit être vérifiée avant publication.
 
 Après chaque passage du pipeline, relancer `export_gold_to_postgres` pour rafraîchir les données vues par Superset, **après** `gold_cube` et `gold_olap`. Sinon le dashboard mélange des tables de deux versions différentes. Ensuite, rafraîchir le dashboard (menu ⋯ → *Refresh dashboard*), car Superset garde les résultats en cache.
+
+Les vues `gold.v_sentiment_by_theme`, `gold.v_sentiment_daily`, `gold.v_daily_trends`, `gold.v_speed_hourly` et `gold.v_media_by_country` sont définies dans `sql/gold_bi.sql`. Exécuter ce fichier après l'export ; les vues restent attachées aux tables lors des exports suivants.
+
+Dans Superset, créer un dataset sur chacune des vues nécessaires, puis les graphiques correspondants (sentiment par rubrique/jour, tendance par jour, volume Speed horaire, médias/pays). Ajouter les graphiques au dashboard existant, enregistrer, puis activer l'interrupteur **Published** dans les propriétés du dashboard. L'interface n'étant pas démarrée dans la session, cette publication reste une étape manuelle.
+
+### Grafana (optionnel)
+
+Le dépôt ne comporte pas de service Grafana dans la stack principale. Une stack facultative et provisionnée est préparée :
+
+1. Copier `.env.example` vers `.env` et renseigner les secrets réels :
+   ```env
+   RGPD_SALT=<sel-long-aleatoire>
+   BI_READER_PASSWORD=<mot-de-passe-bi-reader>
+   GRAFANA_ADMIN_PASSWORD=<mot-de-passe-grafana>
+   ```
+2. Appliquer la configuration PostgreSQL et finaliser `bi_reader` :
+   ```powershell
+   Get-Content sql\gold_bi.sql | docker exec -i bigdata-postgres psql -U admin -d news_dw -v ON_ERROR_STOP=1
+   Get-Content sql\bi_reader.sql | docker exec -i bigdata-postgres psql -U admin -d news_dw -v ON_ERROR_STOP=1
+   docker exec -it bigdata-postgres psql -U admin -d news_dw
+   ```
+   Dans le prompt `psql`, saisir `\password bi_reader`, puis confirmer la même valeur que `BI_READER_PASSWORD`.
+3. Vérifier les droits et les vues :
+   ```powershell
+   docker exec bigdata-postgres psql -U admin -d news_dw -c "SELECT count(*) FROM gold.fact_news;"
+   docker exec bigdata-postgres psql -U bi_reader -d news_dw -c "SELECT count(*) FROM gold.v_sentiment_by_theme;"
+   docker exec bigdata-postgres psql -U admin -d news_dw -c "SELECT count(*) FROM information_schema.views WHERE table_schema='gold';"
+   ```
+4. Démarrer PostgreSQL et Grafana :
+   ```powershell
+   docker compose up -d postgres
+   docker compose -f docker-compose.grafana.yml up -d
+   ```
+5. Ouvrir <http://localhost:3000>. Le datasource PostgreSQL `News DW (bi_reader)` et le dashboard « News Intelligence - Monitoring » sont provisionnés depuis `grafana/`.
+
+La dimension pays vaut actuellement « non disponible » dans les données ; le panneau médias par pays sert de point d'extension, pas de mesure géographique fiable.
 
 ## 7. Consulter les résultats
 
@@ -182,22 +227,29 @@ Résultats dans `lakehouse/governance/` : `data_catalog.json`, `rgpd_audit_repor
 
 Pour la soutenance, la simulation suffit.
 
-Pseudonymisation : définir un sel secret dans `.env` (`RGPD_SALT=...`). Sans lui, le script utilise un sel écrit dans le code, donc public.
+Pseudonymisation : définir un sel secret dans `.env` (`RGPD_SALT=...`) ou dans l'environnement. Aucun sel de repli n'est codé en dur ; le programme échoue explicitement s'il doit pseudonymiser sans sel.
 
 ### Rôle PostgreSQL en lecture seule (`bi_reader`)
 
-Remplacer `<mot_de_passe>` par un vrai mot de passe, et ne pas l'écrire dans le dépôt :
+Créer le rôle et lui accorder uniquement la lecture du schéma `gold` :
 
 ```bash
-docker exec -it bigdata-postgres psql -U admin -d news_dw -c "DO $$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'bi_reader') THEN CREATE ROLE bi_reader WITH LOGIN PASSWORD '<mot_de_passe>'; END IF; END $$; GRANT USAGE ON SCHEMA gold TO bi_reader; GRANT SELECT ON ALL TABLES IN SCHEMA gold TO bi_reader; ALTER DEFAULT PRIVILEGES FOR ROLE admin IN SCHEMA gold GRANT SELECT ON TABLES TO bi_reader; REVOKE ALL ON SCHEMA public FROM bi_reader;"
+Get-Content sql\bi_reader.sql | docker exec -i bigdata-postgres psql -U admin -d news_dw -v ON_ERROR_STOP=1
+docker exec -it bigdata-postgres psql -U admin -d news_dw
 ```
 
-- `ALTER DEFAULT PRIVILEGES` est **indispensable**. `export_gold_to_postgres` supprime et recrée chaque table à chaque lancement (`if_exists="replace"`), et un simple `GRANT SELECT ON ALL TABLES` ne vaut que pour les tables qui existent déjà : sans cette ligne, `bi_reader` perd ses droits au premier export.
+- Dans le prompt `psql`, définir le secret sans l'inscrire dans le dépôt : `\password bi_reader`.
+- Le script révoque explicitement les droits de `bi_reader` et de `PUBLIC` sur `public.source_articles` si cette table existe.
+- `ALTER DEFAULT PRIVILEGES` est **indispensable** pour les futures tables Gold. L'exporteur met à jour les tables existantes par `TRUNCATE/INSERT`, ce qui préserve les droits et les vues ; il ajoute les colonnes entrantes manquantes et refuse une colonne obligatoire incompatible sans migration explicite.
 - Vérifier :
   - `docker exec -it bigdata-postgres psql -U admin -d news_dw -c "\du"` pour la liste des rôles ;
   - `docker exec -it bigdata-postgres psql -U bi_reader -d news_dw -c "SELECT count(*) FROM gold.fact_news;"`, qui doit marcher ;
   - la même requête sur `public.source_articles`, qui doit répondre `permission denied`.
 - Pour que Superset en profite, remplacer `admin:admin` par `bi_reader:<mot_de_passe>` dans l'URI de la connexion (Settings → Database Connections → Edit).
+
+L'exporteur conserve désormais les tables PostgreSQL en place (TRUNCATE/INSERT) pour préserver les vues, droits et dépendances. Il s'arrête explicitement si le schéma d'une table Gold a changé : une migration est alors nécessaire.
+
+Les options `--mask-silver` et `--enforce-retention` s'exécutent indépendamment des options d'effacement. La rétention en dry-run ne supprime rien ; avec `--execute`, seules les lignes Delta dont la date de référence dépasse la durée configurée sont supprimées, puis VACUUM respecte le délai de grâce défini. Après une purge, reconstruire Gold, réexporter PostgreSQL et republier MinIO. Le droit à l'effacement réel reste à traiter comme une opération multi-systèmes : l'option actuelle ne supprime pas automatiquement les données de Bronze, PostgreSQL, MinIO ni les sauvegardes.
 
 ## Variables d'environnement
 
