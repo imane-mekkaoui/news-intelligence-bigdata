@@ -11,6 +11,7 @@ from pyspark.sql import Window
 from pyspark.sql import functions as F
 
 from jobs.common import GOLD, SILVER, publish_to_minio, spark_path
+from jobs.geo import UNKNOWN_COUNTRY
 
 STOPWORDS = {
     "avec", "dans", "pour", "cette", "cet", "ces", "les", "des", "une", "que", "qui",
@@ -137,11 +138,37 @@ def build_star(spark):
         F.hour("ts").alias("heure"),
     ).dropDuplicates(["date_id"])
 
+    if "source_country" not in dated.columns:
+        dated = dated.withColumn("source_country", F.lit(UNKNOWN_COUNTRY))
+    else:
+        cleaned_country = F.lower(F.trim(F.col("source_country")))
+        dated = dated.withColumn(
+            "source_country",
+            F.when(
+                F.col("source_country").isNull()
+                | (cleaned_country == "")
+                | (cleaned_country == UNKNOWN_COUNTRY),
+                F.lit(UNKNOWN_COUNTRY),
+            ).otherwise(cleaned_country),
+        )
+    source_country = (
+        dated.groupBy("source_name", "source_country")
+        .count()
+        .withColumn(
+            "rn",
+            F.row_number().over(
+                Window.partitionBy("source_name").orderBy(F.col("count").desc(), F.col("source_country"))
+            ),
+        )
+        .filter(F.col("rn") == 1)
+        .select("source_name", "source_country")
+    )
     dim_source = (
         dated.select("source_name")
         .dropDuplicates()
+        .join(source_country, "source_name", "left")
         .withColumn("source_id", F.row_number().over(Window.orderBy("source_name")))
-        .withColumn("source_country", F.lit("non disponible"))
+        .withColumn("source_country", F.coalesce(F.col("source_country"), F.lit(UNKNOWN_COUNTRY)))
         .select("source_id", "source_name", "source_country")
     )
     dim_category = (
@@ -150,8 +177,16 @@ def build_star(spark):
         .withColumn("category_id", F.row_number().over(Window.orderBy("category_name")))
         .select("category_id", "category_name")
     )
+    countries = [
+        row.source_country
+        for row in dim_source.select("source_country").dropDuplicates().collect()
+        if row.source_country
+    ]
+    if UNKNOWN_COUNTRY not in countries:
+        countries.append(UNKNOWN_COUNTRY)
+    countries = sorted(set(countries), key=lambda name: (name != UNKNOWN_COUNTRY, name))
     dim_country = spark.createDataFrame(
-        [(0, "non disponible", "non disponible")],
+        [(index, name, name) for index, name in enumerate(countries)],
         ["country_id", "country_name", "region"],
     )
     dim_sentiment = spark.createDataFrame(
@@ -205,12 +240,13 @@ def build_star(spark):
     fact = (
         dated_with_sent.join(dim_source, "source_name")
         .join(dim_category, dated_with_sent.theme == dim_category.category_name)
+        .join(dim_country, dim_source.source_country == dim_country.country_name, "left")
         .select(
             F.col("article_id").alias("news_id"),
             "date_id",
             "source_id",
             "category_id",
-            F.lit(0).alias("country_id"),
+            F.coalesce(F.col("country_id"), F.lit(0)).alias("country_id"),
             F.coalesce(F.col("sentiment_id"), F.lit(0)).alias("sentiment_id"),
             F.lit(1).alias("article_count"),
             F.col("word_count").cast("int").alias("word_count"),

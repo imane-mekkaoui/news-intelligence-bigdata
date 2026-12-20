@@ -12,7 +12,14 @@ if str(ROOT) not in sys.path:
 
 from jobs.common import BRONZE_BATCH, BRONZE_SPEED, DATA_DIR, spark_path
 from jobs.download_newsdata import ensure_dataset
-from jobs.text_features import theme_from_folder
+from jobs.geo import fill_source_countries, normalize_language, resolve_country
+from jobs.text_features import (
+    ORIGINAL_ARCHIVE_FOLDERS,
+    THEMES,
+    parse_pubdates,
+    theme_from_category,
+    theme_from_folder,
+)
 
 BRONZE_COLUMNS = [
     "source_file",
@@ -26,45 +33,149 @@ BRONZE_COLUMNS = [
     "pubDate",
     "full_description",
     "source_id",
+    "country",
+    "language",
     "ingest_ts",
     "ingest_path",
     "source_system",
     "split",
 ]
+ARCHIVE_CUTOFF = "2026-12-21"
 
 _RAW_CACHE = {}
+
+
+_COLUMN_ALIASES = {
+    "title": ("title",),
+    "link": ("link", "article link"),
+    "keywords": ("keywords",),
+    "creator": ("creator", "author"),
+    "description": ("description",),
+    "content": ("content",),
+    "pubDate": ("pubdate", "published date (utc)", "published_at"),
+    "full_description": ("full_description",),
+    "source_id": ("source_id", "source_name", "publisher"),
+    "source_name": ("source_name", "publisher"),
+    "source_url": ("source_url",),
+    "country": ("country",),
+    "language": ("language",),
+    "category": ("category",),
+}
 
 
 def _as_text(value) -> str:
     if value is None or (isinstance(value, float) and pd.isna(value)):
         return ""
-    text = str(value)
-    return "" if text.lower() == "nan" else text
+    if isinstance(value, (list, tuple)):
+        value = ", ".join(_as_text(item) for item in value if _as_text(item))
+    text = str(value).strip()
+    if len(text) >= 2 and text[0] == text[-1] and text[0] in {'"', "'"}:
+        text = text[1:-1].strip()
+    return "" if text.lower() in {"nan", "none", "null"} else text
+
+
+def _normalize_columns(raw: pd.DataFrame) -> pd.DataFrame:
+    lookup = {str(column).strip().lower(): column for column in raw.columns}
+    renamed = raw.copy()
+    for target, aliases in _COLUMN_ALIASES.items():
+        if target in renamed.columns:
+            continue
+        for alias in aliases:
+            source = lookup.get(alias)
+            if source is not None:
+                renamed[target] = renamed[source]
+                break
+    return renamed
+
+
+def _read_article_file(path: Path) -> pd.DataFrame:
+    if path.suffix.lower() == ".json":
+        raw = pd.read_json(path)
+    else:
+        raw = pd.read_csv(path, encoding="utf-8", encoding_errors="replace", dtype=str)
+    return _normalize_columns(raw)
+
+
+def _article_paths() -> list:
+    grouped = {}
+    for path in sorted(DATA_DIR.rglob("*")):
+        if any(part.startswith("_") for part in path.parts):
+            continue
+        if not path.is_file() or path.suffix.lower() not in {".csv", ".json"}:
+            continue
+        grouped.setdefault(path.parent, []).append(path)
+    selected = []
+    for folder, paths in grouped.items():
+        csvs = [path for path in paths if path.suffix.lower() == ".csv"]
+        jsons = [path for path in paths if path.suffix.lower() == ".json"]
+        selected.extend(csvs or jsons)
+    unique = []
+    seen = set()
+    for path in sorted(selected, key=lambda item: (len(item.parts), str(item).lower())):
+        key = path.name.lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        unique.append(path)
+    return unique
 
 
 def load_articles() -> pd.DataFrame:
-    """Bronze : lignes telles que lues dans les CSV, plus l'horodatage et la source."""
+    """Bronze : lignes telles que lues dans les archives, plus l'horodatage et la source."""
     if "raw" in _RAW_CACHE:
         return _RAW_CACHE["raw"]
     ensure_dataset()
     frames = []
-    for path in sorted(DATA_DIR.rglob("*.csv")):
-        raw = pd.read_csv(path, encoding="utf-8", encoding_errors="replace", dtype=str)
+    for path in _article_paths():
+        raw = _read_article_file(path)
+        folder = path.parent.name
+        fallback = theme_from_folder(folder)
+        if fallback not in THEMES:
+            fallback = theme_from_folder(path.stem)
         raw["source_file"] = path.name
-        raw["source_category"] = theme_from_folder(path.parent.name)
+        raw["archive_folder"] = folder.lower()
+        if "category" in raw.columns:
+            raw["source_category"] = [
+                theme_from_category(category, fallback) for category in raw["category"]
+            ]
+        else:
+            raw["source_category"] = fallback
         frames.append(raw)
     if not frames:
-        raise RuntimeError(f"Aucun CSV dans {DATA_DIR}")
+        raise RuntimeError(f"Aucun fichier article dans {DATA_DIR}")
     raw = pd.concat(frames, ignore_index=True)
-    for column in ("title", "link", "keywords", "creator", "description", "content", "pubDate", "full_description", "source_id"):
+    raw = raw[raw["source_category"].isin(THEMES)].copy()
+    for column in (
+        "title", "link", "keywords", "creator", "description", "content", "pubDate",
+        "full_description", "source_id", "source_name", "country", "language", "source_url",
+    ):
         if column not in raw.columns:
             raw[column] = ""
         raw[column] = raw[column].map(_as_text)
-    parsed = pd.to_datetime(raw["pubDate"], errors="coerce", utc=True)
-    ordered = parsed.dropna().sort_values()
-    cutoff = int(len(ordered) * 0.8)
-    speed_index = set(ordered.index[cutoff:])
+    empty_source = raw["source_id"].eq("")
+    raw.loc[empty_source, "source_id"] = raw.loc[empty_source, "source_name"]
+    parsed = parse_pubdates(raw["pubDate"])
+    extra = ~raw["archive_folder"].isin(ORIGINAL_ARCHIVE_FOLDERS)
+    cutoff = pd.Timestamp(ARCHIVE_CUTOFF, tz="UTC")
+    raw = raw.loc[~(extra & parsed.ge(cutoff).fillna(False))].copy()
+    parsed = parse_pubdates(raw["pubDate"])
+    raw["pubDate"] = [
+        stamp.strftime("%Y-%m-%d %H:%M:%S") if pd.notna(stamp) else original
+        for stamp, original in zip(parsed, raw["pubDate"])
+    ]
+    original = raw["archive_folder"].isin(ORIGINAL_ARCHIVE_FOLDERS)
+    ordered = parsed[original].dropna().sort_values()
+    split_at = int(len(ordered) * 0.8)
+    speed_index = set(ordered.index[split_at:])
     now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
+    raw["country"] = [
+        resolve_country(country, link, source_url, source_id)
+        for country, link, source_url, source_id in zip(
+            raw["country"], raw["link"], raw["source_url"], raw["source_id"]
+        )
+    ]
+    raw["country"] = fill_source_countries(raw["source_id"], raw["country"])
+    raw["language"] = raw["language"].map(normalize_language)
     raw["ingest_ts"] = now
     raw["ingest_path"] = ["speed" if index in speed_index else "batch" for index in raw.index]
     raw["source_system"] = ["debezium_cdc" if path == "speed" else "batch_file" for path in raw["ingest_path"]]
@@ -102,6 +213,8 @@ def write_delta(spark, frame: pd.DataFrame, location: str, mode: str = "overwrit
     writer = spark_df.write.format("delta").mode(mode)
     if mode == "overwrite":
         writer = writer.option("overwriteSchema", "true")
+    else:
+        writer = writer.option("mergeSchema", "true")
     writer.save(target)
     print(f"Bronze Delta : {len(frame)} lignes -> {target}")
     return len(frame)
@@ -151,6 +264,10 @@ def load_speed_from_postgres() -> pd.DataFrame:
     frame["pubDate"] = frame["published_at"].map(lambda value: "" if value is None else str(value))
     frame["full_description"] = ""
     frame["source_id"] = frame["source_name"].map(lambda value: "" if value is None else str(value))
+    frame["country"] = [
+        resolve_country(None, link) for link in frame["link"]
+    ]
+    frame["language"] = "unknown"
     frame["title"] = frame["title"].map(lambda value: "" if value is None else str(value))
     frame["description"] = frame["description"].map(lambda value: "" if value is None else str(value))
     frame["link"] = frame["link"].map(lambda value: "" if value is None else str(value))

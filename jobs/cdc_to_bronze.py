@@ -48,6 +48,8 @@ def parse_cdc_event(payload: dict | None, source_filter: str = "api") -> dict | 
         "pubDate": after.get("published_at") or "",
         "full_description": "",
         "source_id": after.get("source_name") or "",
+        "country": after.get("country") or "",
+        "language": after.get("language") or "",
         "ingest_ts": ingest_ts,
         "ingest_path": "speed",
         "source_system": "newsdata_api_cdc" if is_api else "debezium_cdc",

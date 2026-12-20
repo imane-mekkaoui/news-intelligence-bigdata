@@ -42,7 +42,7 @@ GROUP BY d.date_jour, d.heure;
 
 CREATE OR REPLACE VIEW gold.v_media_by_country AS
 SELECT
-    COALESCE(NULLIF(s.source_country, 'non disponible'), 'non disponible') AS country_name,
+    COALESCE(NULLIF(TRIM(s.source_country), ''), 'non disponible') AS country_name,
     s.source_name,
     SUM(f.article_count) AS nb_articles
 FROM gold.fact_news AS f

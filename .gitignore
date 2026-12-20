@@ -50,6 +50,16 @@ mlflow.db
 # Instantane local du lakehouse initial (lourd, reconstructible)
 backups/
 
+# Archives telechargees (reconstructibles via jobs.download_newsdata)
+data/_latest_news.zip
+data/newsdata/**/*.zip
+data/newsdata/**/*.json
+data/newsdata/**/*.csv
+data/newsdata/**/*.xlsx
+data/newsdata/_incoming/
+data/newsdata/_fifa_extract/
+data/newsdata/_latest_news/
+
 # Journaux Airflow et sauvegardes MLflow
 airflow_logs/
 mlflow.db.*

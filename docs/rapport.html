@@ -1,0 +1,287 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <title>Rapport – News Intelligence</title>
+  <style>
+    @page { size: A4; margin: 18mm 16mm 20mm; }
+    body { font-family: "Segoe UI", Calibri, Arial, sans-serif; color: #1b1b1b; line-height: 1.45; font-size: 11.5pt; }
+    h1 { font-size: 22pt; margin: 0 0 8px; }
+    h2 { font-size: 16pt; margin: 28px 0 10px; border-bottom: 1px solid #ccc; padding-bottom: 4px; page-break-after: avoid; }
+    h3 { font-size: 13pt; margin: 18px 0 8px; page-break-after: avoid; }
+    p, li { orphans: 3; widows: 3; }
+    .cover { min-height: 240mm; display: flex; flex-direction: column; justify-content: center; }
+    .muted { color: #444; }
+    .kpis { display: flex; gap: 12px; margin: 18px 0; }
+    .kpi { flex: 1; border: 1px solid #d0d7de; border-radius: 8px; padding: 10px; text-align: center; }
+    .kpi b { display: block; font-size: 18pt; }
+    table { border-collapse: collapse; width: 100%; margin: 10px 0 16px; font-size: 10.5pt; }
+    th, td { border: 1px solid #cfd6dd; padding: 5px 7px; text-align: left; vertical-align: top; }
+    th { background: #eef3f8; }
+    img { max-width: 100%; height: auto; margin: 8px 0 4px; }
+    .caption { font-size: 10pt; color: #444; margin-bottom: 14px; }
+    .note { background: #f6f8fa; border-left: 4px solid #1f4e79; padding: 8px 12px; }
+    code { font-family: Consolas, monospace; font-size: 10pt; }
+    .page-break { page-break-before: always; }
+  </style>
+</head>
+<body>
+  <section class="cover">
+    <p class="muted">Projet de contrôle – Processus décisionnel en Big Data</p>
+    <h1>News Intelligence</h1>
+    <p>Plateforme Lambda d’ingestion temps réel,<br>lakehouse Delta et analyse de l’actualité</p>
+    <p class="muted">Kafka · Debezium · Spark · Delta Lake · Airflow · MLflow · Superset</p>
+    <p><strong>Réalisé par :</strong><br>
+      Imane Mekkaoui<br>Malak Rhazouani<br>Hiba Hamdaoui<br>Aya Najim</p>
+    <p><strong>Encadré par :</strong> Mme Fatime-Zahra Mdarbi</p>
+    <p>Filière 5IAD – Ingénierie Informatique, Intelligence Artificielle et Data<br>
+      Année universitaire 2026 – 2027</p>
+  </section>
+
+  <h2 class="page-break">Remerciements</h2>
+  <p>Avant de présenter ce travail, nous souhaitons exprimer notre profonde gratitude à toutes les personnes qui nous ont accompagnées pendant sa réalisation.</p>
+  <p>Ce projet a été réalisé dans le cadre du contrôle du module Processus décisionnel en Big Data. Nous adressons nos plus sincères remerciements à Mme Fatime-Zahra Mdarbi, enseignante de ce module, qui nous a encadrées tout au long du projet. Ses remarques sur nos choix techniques, ses questions parfois déstabilisantes (« et si l’écriture échoue au milieu ? ») et sa disponibilité nous ont poussées à aller plus loin que ce que nous imaginions au départ.</p>
+  <p>Nous remercions également l’ensemble du corps professoral de l’EMSI et de la filière 5IAD, ainsi que la communauté open source : Apache Spark, Kafka, Airflow, Delta Lake, Debezium, Superset, et NewsData.io, qui publie ses archives sous licence CC BY 4.0.</p>
+  <p>Enfin, un grand merci à nos familles et nos amis, pour leur soutien pendant les soirées passées à relancer un conteneur Airflow ou à comprendre pourquoi un chemin MLflow refusait de passer de Windows à Linux.</p>
+  <p>Imane, Malak, Hiba et Aya</p>
+
+  <h2 class="page-break">Résumé</h2>
+  <p>Réalisé dans le cadre du module Processus décisionnel en Big Data, ce projet porte sur la conception d’une plateforme de veille sur l’actualité en ligne selon une architecture Lambda. Un chemin batch traite les archives CSV et JSON de NewsData.io, tandis qu’un chemin speed capte les nouveaux articles insérés dans PostgreSQL grâce à Debezium et Kafka. Les deux flux se rejoignent dans un lakehouse Delta Lake organisé en médaillon (Bronze, Silver, Gold), contrôlé à l’entrée de Silver par Great Expectations et répliqué dans MinIO.</p>
+  <p>La couche Gold expose un cube, une réconciliation batch/speed et un schéma en étoile interrogé en OLAP avec Spark SQL. Deux modèles Spark MLlib, suivis dans MLflow, classent la rubrique et le sentiment. L’ensemble est orchestré par Apache Airflow toutes les six heures, restitué dans Superset et Grafana, et encadré par un volet gouvernance et RGPD.</p>
+  <p>La version actuelle du corpus suit <strong>6 rubriques</strong>, dont Sports, et couvre la période du 24 octobre 2021 au 20 décembre 2026.</p>
+  <div class="kpis">
+    <div class="kpi"><b>116 855</b>articles validés</div>
+    <div class="kpi"><b>6</b>rubriques suivies</div>
+    <div class="kpi"><b>15</b>règles de qualité</div>
+    <div class="kpi"><b>7</b>tâches Airflow / 6 h</div>
+  </div>
+  <p><strong>Mots-clés :</strong> Big Data, architecture Lambda, CDC, Kafka, Delta Lake, Spark, Great Expectations, OLAP, MLflow, Airflow, RGPD.</p>
+  <h3>Abstract</h3>
+  <p>This project builds a news-monitoring platform based on a Lambda architecture. A batch path processes NewsData.io archives, while a speed path captures newly inserted articles from PostgreSQL through Debezium and Kafka. Both paths feed a Delta Lake medallion lakehouse guarded by Great Expectations and replicated to MinIO. The Gold layer provides a cube, a batch/speed reconciliation and a star schema queried with Spark SQL. Two Spark MLlib models classify topics and sentiment. The platform currently serves 116,855 validated articles across six categories, including Sports.</p>
+
+  <h2 class="page-break">1. Introduction générale</h2>
+  <h3>1.1 Contexte</h3>
+  <p>Chaque jour, des milliers d’articles de presse sont publiés en ligne, dans des rubriques très différentes : économie, santé, politique internationale, sport, technologie. Pour un analyste, un journaliste ou une entreprise qui fait de la veille, la difficulté n’est plus de trouver l’information, mais de la suivre.</p>
+  <p>Ce besoin est typiquement Big Data. Les données arrivent en continu, elles sont semi-structurées, et il faut à la fois analyser un historique volumineux et réagir aux nouveaux articles. C’est le cadre de l’architecture Lambda, que nous avons mise en pratique de bout en bout.</p>
+  <h3>1.2 Problématique</h3>
+  <p>Comment concevoir une plateforme capable d’ingérer à la fois un historique d’articles et un flux continu, de garantir la qualité et la traçabilité des données à chaque étape, puis de les rendre exploitables pour l’analyse OLAP, le machine learning et la visualisation, tout en respectant les principes du RGPD ?</p>
+  <h3>1.3 Objectifs</h3>
+  <ol>
+    <li>Ingestion double : un chemin batch sur les archives et un chemin speed fondé sur le CDC avec Debezium et Kafka.</li>
+    <li>Lakehouse fiable : Delta Lake en médaillon, avec un contrôle qualité bloquant.</li>
+    <li>Analytique : couche Gold, schéma en étoile, OLAP et deux modèles de machine learning.</li>
+    <li>Industrialisation : orchestration Airflow dans un environnement Docker Compose.</li>
+    <li>Restitution et gouvernance : tableaux de bord et règles de catalogue, lignage, minimisation et contrôle d’accès.</li>
+  </ol>
+  <h3>1.4 Organisation du rapport</h3>
+  <p>Le chapitre 2 présente l’architecture. Les chapitres 3 et 4 détaillent l’ingestion puis le lakehouse. Le chapitre 5 traite la couche Gold et l’OLAP, le chapitre 6 le machine learning, le chapitre 7 l’orchestration. Le chapitre 8 montre les tableaux de bord, le chapitre 9 la gouvernance. Nous terminons par les difficultés rencontrées, puis une conclusion.</p>
+
+  <h2 class="page-break">2. Architecture globale de la plateforme</h2>
+  <h3>2.1 Pourquoi une architecture Lambda ?</h3>
+  <p>L’architecture Lambda sépare deux vitesses de traitement. La couche batch recalcule une vue complète à partir de l’historique ; la couche speed traite les données récentes. Les résultats des deux couches sont ensuite réunis pour l’analyse.</p>
+  <p>Nous disposions d’archives volumineuses et d’une source qui produit de nouveaux articles : la table <code>source_articles</code> alimentée par l’API NewsData.io. Plutôt que de lire directement la base, nous avons choisi le CDC : Debezium publie chaque insertion dans Kafka sans requêtes répétées sur PostgreSQL.</p>
+  <h3>2.2 Vue d’ensemble</h3>
+  <p>Un article d’archive entre dans Bronze batch. Un article API est inséré dans PostgreSQL, capté par Debezium, transporté par Kafka, puis écrit dans Bronze speed. Les deux Bronze sont unis, nettoyés et contrôlés avant Silver. Gold produit le cube, l’étoile et l’OLAP ; les modèles MLlib enrichissent les sentiments. L’export vers PostgreSQL alimente Superset et Grafana.</p>
+  <h3>2.3 Composants techniques</h3>
+  <table>
+    <tr><th>Composant</th><th>Rôle dans le projet</th></tr>
+    <tr><td>PostgreSQL 15 (<code>news_dw</code>)</td><td>Table source <code>source_articles</code> et schéma <code>gold</code> pour la BI</td></tr>
+    <tr><td>Debezium 2.5</td><td>Capture des insertions dans <code>source_articles</code></td></tr>
+    <tr><td>Kafka 7.5 + Zookeeper</td><td>Transport des événements CDC</td></tr>
+    <tr><td>Spark 4 + Delta Lake 4</td><td>Écriture des couches, Spark SQL, MLlib</td></tr>
+    <tr><td>Great Expectations 1.x</td><td>15 règles de qualité à l’entrée de Silver</td></tr>
+    <tr><td>MinIO</td><td>Stockage objet du bucket <code>news-lakehouse</code></td></tr>
+    <tr><td>MLflow</td><td>Suivi des expériences et registre de modèles</td></tr>
+    <tr><td>Apache Airflow 2.10</td><td>Orchestration toutes les 6 heures</td></tr>
+    <tr><td>Superset 4.1.2 / Grafana</td><td>Tableaux de bord sur le schéma PostgreSQL <code>gold</code></td></tr>
+  </table>
+  <h3>2.4 Un environnement entièrement conteneurisé</h3>
+  <p>Toute l’infrastructure tourne dans Docker. Le fichier <code>docker-compose.yml</code> démarre Zookeeper, Kafka, PostgreSQL, MinIO et Kafka Connect. Airflow, Superset et Grafana ont chacun leur fichier Compose, placés dans le même dossier, afin de partager le même réseau. Le code détecte s’il tourne dans un conteneur et choisit la bonne adresse automatiquement.</p>
+
+  <h2 class="page-break">3. Sources de données et ingestion</h2>
+  <h3>3.1 Les archives : le chemin batch</h3>
+  <p>Nous avons choisi les jeux de données publiés par NewsData.io sous licence CC BY 4.0. Le script <code>download_newsdata.py</code> les télécharge automatiquement s’ils sont absents. Aucun scraping n’est utilisé.</p>
+  <p>Chaque fichier contient notamment le titre, le lien, la description, le contenu, la date de publication, le média, les mots-clés et l’auteur. Les articles sont répartis en <strong>six rubriques</strong> : Business, Entertainment, Health, Science &amp; Technology, Sports et World Politics.</p>
+  <p>Le corpus a d’abord couvert trois jours d’octobre 2021, puis les archives de février 2022 et de 2025. Il a ensuite été élargi aux archives publiques de 2026, notamment FIFA World Cup 2026, IPL 2026, T20 World Cup 2026 et un jeu géopolitique. C’est cette version, de <strong>116 855 articles validés</strong>, que montrent les tableaux de bord du chapitre 8.</p>
+  <p>Sur les archives 2021 d’origine, le chargement marque encore les 20 % les plus récents comme <code>speed</code>. Ces lignes historiques ont été captées par CDC et restent visibles dans Bronze speed. Les archives ultérieures, y compris Sports 2026, alimentent le chemin batch. Le flux courant, lui, vient de l’API.</p>
+  <h3>3.2 L’API NewsData.io : alimenter le flux</h3>
+  <p>Le script <code>fetch_news_api.py</code> interroge <code>/api/1/latest</code>. Le plan gratuit limite une requête à cinq catégories, d’où deux appels par exécution : <code>business,entertainment,health,science,technology</code> puis <code>politics,world,sports</code>.</p>
+  <table>
+    <tr><th>Catégorie API</th><th>Rubrique du projet</th></tr>
+    <tr><td>business</td><td>Business</td></tr>
+    <tr><td>entertainment</td><td>Entertainment</td></tr>
+    <tr><td>health</td><td>Health</td></tr>
+    <tr><td>science, technology</td><td>Science &amp; Technology</td></tr>
+    <tr><td>politics, world</td><td>World Politics</td></tr>
+    <tr><td>sports</td><td>Sports</td></tr>
+  </table>
+  <p>Un article est ignoré s’il lui manque un identifiant, un titre, un lien, un média, une date lisible ou un texte d’au moins 20 caractères. L’insertion utilise <code>ON CONFLICT (article_id) DO NOTHING</code>. Au 20 décembre 2026, <strong>37 articles API</strong> sont présents dans <code>source_articles</code> et ont déjà rejoint Silver.</p>
+  <h3>3.3 La capture de changements avec Debezium et Kafka</h3>
+  <p>Debezium lit le journal de transactions de PostgreSQL (<code>wal_level=logical</code>). Le connecteur <code>news-cdc</code> utilise le plugin <code>pgoutput</code> et une publication limitée à <code>source_articles</code>.</p>
+  <p>Le consommateur <code>cdc_to_bronze.py</code> désactive le commit automatique de Kafka. Il écrit d’abord le lot dans Bronze speed, puis valide les offsets. Si l’écriture Delta échoue, les messages seront relus. On obtient une garantie at-least-once ; le dédoublonnage sur le lien normalisé évite les doublons. Le consommateur s’arrête après 20 secondes sans message, ce qui lui permet de tourner comme une tâche Airflow.</p>
+  <div class="note">Dans l’état actuel des dashboards, le chemin speed de Gold contient 5 166 articles : 5 129 issus du CDC historique des archives 2021, et 37 articles API du 20 décembre 2026. Le pipeline API/CDC fonctionne ; le volume speed visible reste surtout historique.</div>
+
+  <h2 class="page-break">4. Le lakehouse Delta : Bronze, Silver et qualité</h2>
+  <h3>4.1 Le modèle médaillon</h3>
+  <p>Bronze conserve les données telles que lues. Silver est nettoyé, dédoublonné et contrôlé. Gold est prêt pour la BI. Toutes les tables sont écrites dans <code>lakehouse/</code> au format Delta, puis copiées dans MinIO.</p>
+  <h3>4.2 La couche Bronze</h3>
+  <p>Les deux chemins partagent les mêmes colonnes, toutes en texte, plus <code>ingest_ts</code>, <code>ingest_path</code> et <code>source_system</code>. Bronze batch est réécrit à chaque passage. Bronze speed est en ajout seulement. Au 20 décembre, Bronze batch contient 120 384 lignes et Bronze speed 5 690 lignes.</p>
+  <h3>4.3 De Bronze à Silver : le nettoyage</h3>
+  <ul>
+    <li>Choix du texte : le premier champ d’au moins 20 caractères parmi description, content et full_description.</li>
+    <li>Lien normalisé, puis identifiant stable <code>article_id = "nd-" + sha1(lien)[:16]</code>.</li>
+    <li>Doublons : on garde le texte le plus long, puis l’ingestion la plus récente.</li>
+    <li>Minimisation : la colonne <code>creator</code> n’est pas propagée ; emails, téléphones et IP sont masqués.</li>
+  </ul>
+  <p>Les lignes écartées partent dans une table <code>rejects</code> avec un motif explicite. Le dernier passage a produit <strong>9 219 rejets</strong>, surtout des liens en doublon (5 886) et des textes absents (3 200).</p>
+  <h3>4.4 Le contrôle qualité avec Great Expectations</h3>
+  <p>Avant d’écrire Silver, le DataFrame passe par 15 règles. Une seule règle en échec arrête le job. Le dernier contrôle est passé à 15/15 sur <strong>116 855</strong> lignes. La règle de rubrique accepte désormais les six thèmes, Sports compris.</p>
+  <h3>4.5 Delta Lake : journal, time travel et VACUUM</h3>
+  <p>Delta Lake ajoute un journal <code>_delta_log</code> qui apporte les garanties ACID. Le time travel permet de relire une version antérieure de Silver. VACUUM ne doit jamais descendre sous 7 jours de rétention, et un DRY RUN reste obligatoire.</p>
+  <h3>4.6 Une démonstration Apache Iceberg</h3>
+  <p>Le script <code>iceberg_lakehouse.py</code> recopie Silver dans une table Iceberg pour comparer les formats. Cette partie reste une démonstration. Sur le corpus actuel, le snapshot 1 contient <strong>111 689</strong> articles batch et le snapshot 2 <strong>116 855</strong> articles après le flux speed. Les colonnes <code>theme</code> et <code>source_name</code> sont présentes.</p>
+
+  <h2 class="page-break">5. Couche Gold et analyse OLAP</h2>
+  <h3>5.1 Cube et réconciliation Lambda</h3>
+  <p>Le script <code>gold_cube.py</code> produit le cube, la table de réconciliation et une ligne d’indicateurs. Sur le corpus actuel, la réconciliation donne <strong>111 689 articles batch</strong> et <strong>5 166 articles speed</strong>, soit 116 855 au total.</p>
+  <img src="screenshots/reconciliation-6-rubriques.png" alt="Réconciliation batch speed">
+  <p class="caption">Figure 5.1 — Réconciliation batch / speed par rubrique.</p>
+  <table>
+    <tr><th>Rubrique</th><th>Batch</th><th>Speed</th><th>Total</th></tr>
+    <tr><td>Business</td><td>31 222</td><td>1 680</td><td>32 902</td></tr>
+    <tr><td>Sports</td><td>32 200</td><td>6</td><td>32 206</td></tr>
+    <tr><td>World Politics</td><td>27 959</td><td>590</td><td>28 549</td></tr>
+    <tr><td>Entertainment</td><td>8 214</td><td>1 379</td><td>9 593</td></tr>
+    <tr><td>Science &amp; Technology</td><td>6 211</td><td>968</td><td>7 179</td></tr>
+    <tr><td>Health</td><td>5 883</td><td>543</td><td>6 426</td></tr>
+    <tr><td>Toutes</td><td>111 689</td><td>5 166</td><td>116 855</td></tr>
+  </table>
+  <p>Business, Sports et World Politics représentent ensemble environ 80 % du corpus. Sports arrive presque au niveau de Business grâce aux archives 2026.</p>
+  <h3>5.2 Le schéma en étoile</h3>
+  <p><code>gold_olap.py</code> construit une table de faits à un article par ligne, autour de <code>dim_date</code> au grain horaire, <code>dim_source</code> (3 170 médias), <code>dim_category</code> (6 rubriques), <code>dim_country</code> (129 modalités), <code>dim_sentiment</code> et une table pont vers les mots-clés. Les dimensions ont une ligne « non disponible » ou « non classé » pour éviter les clés nulles.</p>
+  <h3>5.3 Les opérations OLAP</h3>
+  <table>
+    <tr><th>Table</th><th>Opération</th><th>Description</th></tr>
+    <tr><td><code>olap_slice</code></td><td>Slice</td><td>rubrique Business, par média</td></tr>
+    <tr><td><code>olap_dice</code></td><td>Dice</td><td>Entertainment le 25/10/2021, par média</td></tr>
+    <tr><td><code>olap_drilldown</code></td><td>Drill-down</td><td>année → mois → jour</td></tr>
+    <tr><td><code>olap_rollup</code></td><td>Roll-up</td><td>ROLLUP(année, mois, jour) avec sous-totaux</td></tr>
+    <tr><td><code>olap_ranking_*</code></td><td>Classement</td><td>top 15 médias, 6 rubriques, top 20 mots-clés</td></tr>
+    <tr><td><code>olap_agregation</code></td><td>Agrégation</td><td>articles et mots par rubrique et par jour</td></tr>
+    <tr><td><code>olap_heures</code></td><td>Agrégation</td><td>articles par heure de publication</td></tr>
+  </table>
+  <h3>5.4 Export vers PostgreSQL et vues BI</h3>
+  <p>Superset et Grafana ne lisent pas Delta. <code>export_gold_to_postgres.py</code> recopie Gold dans le schéma PostgreSQL <code>gold</code> par TRUNCATE puis INSERT, afin de conserver les vues et les droits. Le fichier <code>sql/gold_bi.sql</code> ajoute cinq vues : <code>v_sentiment_by_theme</code>, <code>v_sentiment_daily</code>, <code>v_daily_trends</code>, <code>v_speed_hourly</code> et <code>v_media_by_country</code>.</p>
+
+  <h2 class="page-break">6. Machine learning</h2>
+  <h3>6.1 Classification de la rubrique</h3>
+  <p>Le premier modèle prédit la rubrique à partir du titre et de la description. Le texte passe par un pipeline Spark MLlib : RegexTokenizer, StopWordsRemover, HashingTF (10 000 dimensions), IDF, puis régression logistique ou Naive Bayes.</p>
+  <p>Les articles batch sont découpés en 80 % d’entraînement et 20 % de test (graine 42). Les articles speed servent de second jeu de test. Sur le corpus à 6 rubriques, la régression logistique obtient une accuracy de 0,8422 et un F1 de <strong>0,8327</strong>. Naive Bayes obtient un F1 de 0,8082. Sports est la classe la mieux reconnue (F1 0,9539). Science &amp; Technology reste la plus difficile (F1 0,4732).</p>
+  <p>Sur le jeu speed, le F1 tombe à 0,5929. Ce jeu n’est pas un vrai « hors période 2026 » : il mélange surtout le reliquat CDC 2021 et 37 articles API. Le meilleur modèle est enregistré dans MLflow sous le nom <code>news-topic-classifier</code>.</p>
+  <h3>6.2 Analyse de sentiment par supervision faible</h3>
+  <p>Les données n’ont pas d’étiquette de sentiment. Chaque article est d’abord étiqueté par VADER, puis un modèle TF-IDF + régression logistique apprend à reproduire ces étiquettes. Le F1 obtenu est <strong>0,7980</strong>. Ces métriques mesurent l’accord avec VADER, pas avec un jugement humain. Les prédictions sont écrites dans <code>gold/articles_sentiment</code> : 114 815 articles ont reçu un sentiment.</p>
+  <h3>6.3 Suivi des expériences avec MLflow</h3>
+  <p>Les deux expériences enregistrent paramètres, métriques, rapport de classification, matrice de confusion et modèle Spark. Cela permet de comparer les essais et de retrouver quel modèle a produit quelles prédictions.</p>
+
+  <h2 class="page-break">7. Orchestration avec Apache Airflow</h2>
+  <h3>7.1 Le DAG news_lakehouse_pipeline</h3>
+  <p>Airflow enchaîne sept tâches : <code>fetch_news_api</code>, <code>cdc_to_bronze</code>, <code>build_lakehouse</code>, puis en parallèle <code>gold_cube</code> et <code>ml_train</code>, ensuite <code>ml_sentiment</code>, et enfin <code>gold_olap</code>. Ce dernier attend à la fois le cube et les sentiments, car la table de faits a besoin de <code>sentiment_id</code>.</p>
+  <table>
+    <tr><th>Paramètre</th><th>Valeur</th></tr>
+    <tr><td>Planification</td><td><code>0 */6 * * *</code>, sans rattrapage</td></tr>
+    <tr><td>Parallélisme</td><td><code>max_active_tasks = 1</code></td></tr>
+    <tr><td>Reprise</td><td>1 nouvelle tentative après 2 minutes</td></tr>
+    <tr><td>Opérateur</td><td>BashOperator : <code>python -m jobs.&lt;module&gt;</code></td></tr>
+  </table>
+  <p>La limite à une tâche active vient de l’expérience : deux sessions Spark simultanées saturaient la mémoire. Le DAG est présent dans Airflow et reste volontairement en pause hors démonstration. L’export Gold vers PostgreSQL n’est pas encore une tâche du DAG : il doit être lancé après <code>gold_olap</code>.</p>
+  <img src="screenshots/08b-airflow-dag-graph.png" alt="Graphe du DAG Airflow">
+  <p class="caption">Figure 7.1 — Vue Graph du DAG dans Airflow 2.10.4.</p>
+  <img src="screenshots/07-airflow-dags.png" alt="Liste des DAG Airflow">
+  <p class="caption">Figure 7.2 — Liste des DAG : planification toutes les 6 heures.</p>
+  <h3>7.2 Un point délicat : MLflow entre Windows et Docker</h3>
+  <p>MLflow enregistre le dossier d’artefacts sous forme de chemin absolu. Une expérience créée sous Windows pointait vers <code>C:/...</code>, et la tâche <code>ml_train</code> échouait dans le conteneur. Nous avons réécrit <code>artifact_location</code> vers le chemin du conteneur. Depuis, le ML est lancé de préférence par Airflow.</p>
+
+  <h2 class="page-break">8. Restitution : tableaux de bord et résultats</h2>
+  <h3>8.1 Stockage objet MinIO</h3>
+  <p>Toutes les tables Delta sont publiées dans le bucket privé <code>news-lakehouse</code>. Au moment de la capture, il contenait <strong>2 104 objets pour 991,3 Mio</strong>.</p>
+  <img src="screenshots/09-minio-lakehouse.png" alt="Bucket MinIO news-lakehouse">
+  <p class="caption">Figure 8.1 — Bucket news-lakehouse dans la console MinIO.</p>
+  <h3>8.2 Le tableau de bord Superset</h3>
+  <p>Le dashboard « News Intelligence – Lakehouse BI » se connecte à PostgreSQL avec le rôle <code>bi_reader</code>. Le total affiché est 117k, et la réconciliation confirme 111 689 + 5 166 = 116 855. Sports apparaît désormais au même niveau que Business.</p>
+  <img src="screenshots/01-superset-total-reconciliation.png" alt="Superset total et réconciliation">
+  <p class="caption">Figure 8.2 — Superset : total des articles validés, réconciliation Lambda et répartition par rubrique.</p>
+  <img src="screenshots/02-superset-rubriques-medias.png" alt="Superset médias et mots-clés">
+  <p class="caption">Figure 8.3 — Superset : top médias, nuage de mots-clés, évolution quotidienne et volume par heure.</p>
+  <p>Le nuage de mots-clés reflète l’actualité couverte : « ukraine », « russia », « crypto », « bitcoin », « shutdown », mais aussi « world », « match » et « pakistan », liés notamment aux archives sportives 2026. Le graphique horaire montre toujours un pic en journée, en UTC.</p>
+  <img src="screenshots/03-superset-evolution-sentiment.png" alt="Superset sentiment et speed">
+  <p class="caption">Figure 8.4 — Superset : sentiment par rubrique, tendances quotidiennes, flux speed horaire et médias par pays.</p>
+  <p>World Politics concentre le plus d’articles négatifs (15 337). Sports est au contraire majoritairement positif (21 939 positifs contre 6 716 négatifs). Business reste très positif (21 958). Ces résultats héritent des biais de VADER.</p>
+  <p>Le panneau Speed horaire n’est plus limité à octobre 2021 : on y voit aussi les 37 articles API du 20 décembre 2026 à 7 h.</p>
+  <h3>8.3 Exploration en SQL</h3>
+  <p>Le roll-up par année s’additionne exactement au total : 29 581 (2021) + 7 435 (2022) + 43 504 (2025) + 36 335 (2026) = 116 855.</p>
+  <img src="screenshots/11-superset-sql-rollup.png" alt="Roll-up SQL par année">
+  <p class="caption">Figure 8.5 — Roll-up par année sur gold.olap_rollup.</p>
+  <p>La vue pays est désormais dominée par l’Inde (34 710) et les États-Unis (22 714). Il reste 18 423 articles « non disponible », soit environ 16 % du corpus.</p>
+  <img src="screenshots/10-superset-sql-pays.png" alt="Articles par pays">
+  <p class="caption">Figure 8.6 — Articles par pays via la vue gold.v_media_by_country.</p>
+  <h3>8.4 Le tableau de bord Grafana</h3>
+  <p>Grafana se prête mieux au suivi dans le temps. La fenêtre va du 23 octobre 2021 au 21 décembre 2026. Les six rubriques apparaissent dans la légende, Sports compris. Le panneau « Flux Speed par heure » n’est plus vide : il montre le pic d’octobre 2021 et le point API de décembre 2026.</p>
+  <img src="screenshots/05-grafana-tendances.png" alt="Dashboard Grafana">
+  <p class="caption">Figure 8.7 — Dashboard Grafana « News Intelligence – Monitoring ».</p>
+
+  <h2 class="page-break">9. Gouvernance des données et RGPD</h2>
+  <h3>9.1 Pourquoi s’en préoccuper sur des articles de presse ?</h3>
+  <p>Les archives contiennent les noms des auteurs, et certains textes contiennent des adresses email de journalistes. Nous avons donc appliqué une démarche de privacy by design, regroupée dans <code>jobs/governance_rgpd.py</code>.</p>
+  <h3>9.2 Principes appliqués</h3>
+  <ul>
+    <li>Minimisation : <code>creator</code> reste en Bronze et n’est pas propagé.</li>
+    <li>Masquage des emails, téléphones et IPv4 avant Silver ; pseudonymisation HMAC-SHA256 avec <code>RGPD_SALT</code>.</li>
+    <li>Durées de conservation par couche, en dry-run par défaut.</li>
+    <li>Simulation d’effacement ciblée, journalisée.</li>
+    <li>Rôle PostgreSQL <code>bi_reader</code>, en lecture seule sur le schéma <code>gold</code>.</li>
+  </ul>
+  <h3>9.3 Classification et durées de conservation</h3>
+  <table>
+    <tr><th>Couche</th><th>Classification</th><th>Conservation</th></tr>
+    <tr><td>Bronze</td><td>interne brut, PII possibles</td><td>90 jours</td></tr>
+    <tr><td>Rejets</td><td>quarantaine qualité</td><td>30 jours</td></tr>
+    <tr><td>Silver</td><td>interne minimisé</td><td>365 jours</td></tr>
+    <tr><td>Gold</td><td>agrégé, sans PII</td><td>3 ans</td></tr>
+    <tr><td>Iceberg</td><td>snapshots, time travel</td><td>365 jours</td></tr>
+  </table>
+  <h3>9.4 Catalogue, lignage et audit</h3>
+  <p>Le script produit un catalogue de <strong>49 tables</strong>, un lignage et un rapport d’audit PII. Sur les <strong>116 855</strong> articles Silver, l’audit du 20 décembre 2026 n’a trouvé aucun email, téléphone ni IP. Bronze speed conserve encore la colonne <code>creator</code>.</p>
+  <h3>9.5 Contrôle d’accès PostgreSQL</h3>
+  <p>Le rôle <code>bi_reader</code> lit <code>gold.fact_news</code> (116 855 lignes) et se voit refuser <code>public.source_articles</code>. Superset et Grafana utilisent ce rôle plutôt que le compte administrateur.</p>
+  <h3>9.6 Ce qui reste limité</h3>
+  <p>L’effacement réel ne supprime aujourd’hui que dans Silver. Un véritable droit à l’oubli demande une orchestration sur toutes les couches. La purge de conservation reste manuelle, car un dry-run classerait déjà une partie du corpus historique comme expirée.</p>
+
+  <h2 class="page-break">10. Difficultés rencontrées et retour d’expérience</h2>
+  <table>
+    <tr><th>Difficulté</th><th>Solution / leçon</th></tr>
+    <tr><td>Passage d’un flux simulé à un vrai flux API</td><td>Réécriture du chemin speed autour de l’API ; l’historique CDC 2021 reste visible dans Bronze speed</td></tr>
+    <tr><td>Ajout de Sports et des archives 2026</td><td>Élargir THEMES, le mapping API et Great Expectations, puis reconstruire Gold et réexporter PostgreSQL</td></tr>
+    <tr><td>Quota du plan gratuit NewsData.io</td><td>Deux requêtes par passage, gestion des erreurs 429</td></tr>
+    <tr><td>Chemins MLflow Windows / Linux</td><td>Réécriture de artifact_location vers le chemin du conteneur</td></tr>
+    <tr><td>Mémoire et conteneurs tués</td><td><code>max_active_tasks = 1</code></td></tr>
+    <tr><td>Vues et droits perdus à chaque export</td><td>Export par TRUNCATE/INSERT</td></tr>
+    <tr><td>Dashboards encore sur 80 521 / 5 rubriques</td><td>Relancer gold_olap puis l’export avant toute capture d’écran</td></tr>
+  </table>
+  <p>La leçon la plus importante reste de ne présenter comme terminé que ce qui l’est vraiment. C’est en vérifiant la réconciliation batch + speed, puis l’égalité Silver = Gold = PostgreSQL, que l’on évite de montrer un dashboard en retard sur le lakehouse.</p>
+
+  <h2>Conclusion et perspectives</h2>
+  <p>Ce projet nous a permis de construire une plateforme Big Data complète autour de l’actualité. L’architecture Lambda combine un chemin batch sur les archives et un chemin speed fondé sur le CDC. Les données sont stockées dans un lakehouse Delta en médaillon, avec un contrôle qualité bloquant. La couche Gold offre un cube, un schéma en étoile et les principales opérations OLAP, enrichies par deux modèles MLlib. Airflow orchestre l’ensemble, et les résultats sont visibles dans Superset et Grafana.</p>
+  <p>Au final, la plateforme exploite <strong>116 855 articles validés</strong>, dont 5 166 issus du chemin speed, sur six rubriques et quatre années (2021, 2022, 2025, 2026). La réconciliation confirme qu’aucun article n’est perdu entre les deux chemins.</p>
+  <p>Sur le plan personnel, ce travail nous a surtout appris que le Big Data ne se résume pas à faire tourner Spark : la plus grande partie de l’effort est passée dans la fiabilité, l’intégration d’outils qui ne se parlent pas toujours facilement, et la gouvernance.</p>
+  <h3>Perspectives</h3>
+  <ul>
+    <li>Effacement multi-couches et tombstones contre la réingestion.</li>
+    <li>Ajouter l’export PostgreSQL et la gouvernance au DAG, après <code>gold_olap</code>.</li>
+    <li>Faire du jeu speed un vrai test hors période, alimenté uniquement par l’API.</li>
+    <li>Annoter un échantillon pour évaluer le sentiment autrement que par VADER.</li>
+    <li>Passer à Spark Structured Streaming et à un déploiement cloud.</li>
+  </ul>
+  <p>Source des données : NewsData.io, newsdata.io-free-datasets, licence CC BY 4.0 (https://github.com/newsdataapi/newsdata.io-free-datasets).</p>
+  <p>Imane Mekkaoui, Malak Rhazouani, Hiba Hamdaoui, Aya Najim<br>Décembre 2026</p>
+</body>
+</html>

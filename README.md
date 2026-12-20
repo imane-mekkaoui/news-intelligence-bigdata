@@ -4,14 +4,14 @@ Deux volets : alimenter la plateforme en flux, puis stocker et contrôler les do
 
 **Où en est le projet :** ce qui est déjà fait et ce qui reste est dans [`docs/avancement.md`](docs/avancement.md).
 
-Corpus : CSV NewsData.io (CC BY 4.0), plusieurs journaux, date et lien. Voir `data/newsdata/CITATION.txt`.
+Corpus : archives CSV et JSON NewsData.io (CC BY 4.0), 6 rubriques dont Sports. Voir `data/newsdata/CITATION.txt`.
 
 ## Ingestion
 
 | Chemin | Source | Sortie |
 |---|---|---|
-| Batch | 80 % les plus anciens des CSV | Delta `lakehouse/bronze/batch` |
-| Flux | 20 % les plus récents, table `source_articles` | topic `news.public.source_articles`, puis Delta `lakehouse/bronze/speed` |
+| Batch | Archives CSV/JSON NewsData.io, 6 rubriques dont Sports | Delta `lakehouse/bronze/batch` |
+| Flux | API NewsData.io → table `source_articles` → Debezium/Kafka | Delta `lakehouse/bronze/speed` |
 
 ```bash
 docker compose up -d

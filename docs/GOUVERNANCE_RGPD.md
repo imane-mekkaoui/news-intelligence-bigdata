@@ -27,7 +27,7 @@
 | Élément | Commande / emplacement |
 |---|---|
 | Catalogue, lignage et audit des données personnelles | `python -m jobs.governance_rgpd` |
-| Droit à l'effacement (simulation) | `python -m jobs.governance_rgpd --erase-source "bbc"` (21 articles concernés dans Silver) |
+| Droit à l'effacement (simulation) | `python -m jobs.governance_rgpd --erase-source "bbc"` (95 articles concernés dans Silver) |
 | Journal des effacements | `type lakehouse\governance\erasure_audit.jsonl` (Windows CMD) |
 | Rôle PostgreSQL en lecture seule | commande complète dans [`execution.md`](execution.md#9-gouvernance-et-rgpd) |
 | Tests | `python -m pytest -v tests/test_governance_rgpd.py` (13 tests) |
@@ -37,18 +37,17 @@
 | Rétention effective | `python -m jobs.governance_rgpd --enforce-retention --execute` (puis reconstruire Gold et réexporter) |
 
 ## 5. État réel et limites (à connaître avant la soutenance)
-- **Mise à jour vérifiée le 13 décembre 2026** : le catalogue contient 25 tables, le rapport PII a audité 21 315 lignes Silver avec 0 email, 0 téléphone et 0 IP, et la simulation d'effacement `bbc` a identifié 21 articles sans supprimer de données.
-- **Export PostgreSQL vérifié** : `news_dw.gold.fact_news` contient 21 315 lignes, `dim_sentiment` 4 lignes, `articles_sentiment` 19 809 lignes ; 27 objets Gold sont présents, incluant les cinq vues BI.
-- **Minimisation vérifiée** : Bronze batch contient 9 913 noms d'auteurs (`creator`) ; Silver et Gold n'ont aucune colonne nominative.
-- **Emails dans les textes** : l'audit historique trouvait 54 adresses email avant l'activation du masquage. Le 13 décembre, `--mask-silver` a traité 21 315 lignes et l'audit suivant a détecté 0 email, 0 téléphone et 0 IP. Le pipeline masque aussi ces motifs lors des futures constructions de Silver.
+- **Mise à jour vérifiée le 20 décembre 2026** : le catalogue contient 49 tables, le rapport PII a audité 116 855 lignes Silver avec 0 email, 0 téléphone et 0 IP, et la simulation d'effacement `bbc` a identifié 95 articles sans supprimer de données.
+- **Export PostgreSQL vérifié** : `news_dw.gold.fact_news` contient 116 855 lignes, `dim_sentiment` 4 lignes, `articles_sentiment` 114 815 lignes ; les cinq vues BI sont présentes.
+- **Minimisation vérifiée** : Silver et Gold n'ont aucune colonne nominative. Bronze speed conserve encore `creator`, ainsi que 26 emails, 1 téléphone et 4 IP détectés dans le texte.
+- **Emails dans les textes** : le pipeline masque emails, téléphones et IP lors de la construction de Silver. L'audit du 20 décembre confirme 0 email, 0 téléphone et 0 IP sur Silver.
 - **Faux positifs** : les 40 « téléphones » et 20 « IP » détectés sont des cours de bourse (`+1.1649`) et des numéros de version (`2.9.0.107`).
 - **Effacement** : la simulation est fiable. L'effacement réel (`--execute`) ne touche que Silver et serait annulé au prochain `build_lakehouse`; les données restent dans Bronze, Gold, PostgreSQL et MinIO. Ne pas le présenter comme un effacement complet avant d'avoir ajouté une orchestration multi-couches et des tombstones empêchant la réingestion.
 - **Conservation** : l'application est explicite et non automatique. Le dry-run ne supprime rien ; les tables sans colonne temporelle exploitable sont ignorées avec motif. Après purge, il faut reconstruire Gold et synchroniser PostgreSQL/MinIO.
-- **Dry-run du 13 décembre 2026** : la politique Gold à 3 ans classe les données datées de 2021 comme expirées (21 315 lignes dans `fact_news`, entre autres). Aucune purge n'a été exécutée ; valider la politique et son impact avant `--execute`.
+- **Dry-run de rétention** : la politique Gold à 3 ans classe les données datées de 2021 comme expirées. Aucune purge n'a été exécutée ; valider la politique et son impact avant `--execute`.
 - **Contrôle d'accès** :
-  - Le rôle `bi_reader` a été créé et ses droits de lecture sur `gold.fact_news` et les vues BI vérifiés. Son mot de passe n'est pas défini ; le configurer avec `\password bi_reader`. `public.source_articles` n'existe pas dans la base actuelle ; le script révoquera explicitement ses droits si la table est créée.
+  - Le rôle `bi_reader` existe, peut se connecter, et lit `gold.fact_news`. Grafana utilise ce rôle.
   - L'exporteur met à jour les tables existantes sans les supprimer, ce qui conserve les droits et vues ; `ALTER DEFAULT PRIVILEGES` couvre les nouvelles tables.
-  - Superset utilise encore le compte `admin`.
 
 ## 6. Commandes de passation finale
 

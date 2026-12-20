@@ -77,7 +77,7 @@ def _column_type(series: pd.Series):
         return Boolean()
     if inferred in {"integer", "mixed-integer"}:
         return BigInteger()
-    if inferred in {"floating", "mixed-integer-float"}:
+    if inferred in {"floating", "mixed-integer-float", "decimal"}:
         return Float()
     if inferred in {"string", "unicode", "empty"}:
         return Text()

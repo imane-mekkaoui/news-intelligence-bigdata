@@ -3,6 +3,7 @@
 import pandas as pd
 
 from jobs.common import CORPUS
+from jobs.geo import fill_source_countries, normalize_language, resolve_country
 from jobs.governance_rgpd import mask_pii_text
 from jobs.text_features import (
     article_id,
@@ -21,6 +22,7 @@ SILVER_COLUMNS = [
     "theme",
     "source_category",
     "source_name",
+    "source_country",
     "link",
     "published_at",
     "ingestion_timestamp",
@@ -61,10 +63,14 @@ def clean_records(raw: pd.DataFrame) -> tuple:
             _field(row, "full_description"),
         )
         description = mask_pii_text(description)
+        if len(description) > 50000:
+            description = description[:50000]
         source_category = _field(row, "source_category") or _field(row, "theme_label")
         reason = ""
         if len(title) < 2:
             reason = "titre_absent"
+        elif len(title) > 400:
+            reason = "titre_trop_long"
         elif not link:
             reason = "lien_absent"
         elif not source_name:
@@ -96,10 +102,16 @@ def clean_records(raw: pd.DataFrame) -> tuple:
             "theme": source_category,
             "source_category": source_category,
             "source_name": source_name,
+            "source_country": resolve_country(
+                _field(row, "country") or _field(row, "source_country"),
+                link,
+                _field(row, "source_url"),
+                source_name,
+            ),
             "link": link,
             "published_at": published_at,
             "ingestion_timestamp": ingest_ts,
-            "language": "unknown",
+            "language": normalize_language(_field(row, "language")),
             "split": _field(row, "split") or "train",
             "ingest_path": _field(row, "ingest_path") or "batch",
             "source_system": _field(row, "source_system") or "batch_file",
@@ -128,6 +140,9 @@ def clean_records(raw: pd.DataFrame) -> tuple:
                 "reason": "lien_doublon",
             })
         silver = silver.loc[~duplicate].reset_index(drop=True)
+        silver["source_country"] = fill_source_countries(
+            silver["source_name"], silver["source_country"]
+        )
     rejects = pd.DataFrame(rejected, columns=[
         "link", "title", "source_name", "source_category", "pubDate", "ingest_path", "reason",
     ])

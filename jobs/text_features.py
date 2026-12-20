@@ -9,6 +9,7 @@ THEMES = [
     "Entertainment",
     "Health",
     "Science & Technology",
+    "Sports",
     "World Politics",
 ]
 
@@ -20,6 +21,43 @@ _THEME_FROM_FOLDER = {
     "science_&_technology_news": "Science & Technology",
     "science_technology_news": "Science & Technology",
     "world_politics_news": "World Politics",
+    "us_politics_and_diplomacy": "World Politics",
+    "ukraine_news": "World Politics",
+    "covid_news": "Health",
+    "covid_and_vaccine_news": "Health",
+    "crypto_blockchain_news": "Business",
+    "ai regulation & governance": "Science & Technology",
+    "ai_regulation_governance": "Science & Technology",
+    "ukraine": "World Politics",
+    "global geopolitics & conflict news dataset": "World Politics",
+    "fifa_world_cup_2026": "Sports",
+    "ipl_2026": "Sports",
+    "t20_world_cup_2026": "Sports",
+    "sports_news": "Sports",
+    "nvidia_ai_chips": "Science & Technology",
+    "data_center_ai": "Science & Technology",
+    "crude_oil_petroleum": "Business",
+    "latest_news": "World Politics",
+}
+
+_CATEGORY_MAP = {
+    "business": "Business",
+    "entertainment": "Entertainment",
+    "health": "Health",
+    "science": "Science & Technology",
+    "technology": "Science & Technology",
+    "politics": "World Politics",
+    "world": "World Politics",
+    "sports": "Sports",
+}
+
+ORIGINAL_ARCHIVE_FOLDERS = {
+    "business_news",
+    "entertainment_news",
+    "health_news",
+    "science_&_technology_news",
+    "science_technology_news",
+    "world_politics_news",
 }
 
 
@@ -32,9 +70,62 @@ def clean_text(value) -> str:
     return _SPACES.sub(" ", text).strip()
 
 
+def parse_pubdates(series):
+    """Lit les dates ISO, puis les dates JJ-MM-AAAA des archives Ukraine."""
+    import pandas as pd
+
+    text = series.fillna("").astype(str).str.strip()
+    parsed = pd.Series(pd.NaT, index=series.index, dtype="datetime64[ns, UTC]")
+    dashed = text.str.match(r"^\d{2}-\d{2}-\d{4}")
+    if dashed.any():
+        first = pd.to_numeric(text.loc[dashed].str.slice(0, 2), errors="coerce")
+        dayfirst = bool((first > 12).any())
+        parsed.loc[dashed] = pd.to_datetime(
+            text.loc[dashed], errors="coerce", utc=True, dayfirst=dayfirst
+        )
+    rest = ~dashed & text.ne("") & ~text.str.lower().isin({"nan", "none", "null"})
+    if rest.any():
+        parsed.loc[rest] = pd.to_datetime(text.loc[rest], errors="coerce", utc=True)
+    return parsed
+
+
 def theme_from_folder(folder: str) -> str:
     key = folder.lower()
-    return _THEME_FROM_FOLDER.get(key, folder.replace("_", " "))
+    if key in _THEME_FROM_FOLDER:
+        return _THEME_FROM_FOLDER[key]
+    compact = key.replace("_", " ").replace("-", " ")
+    if "covid" in compact:
+        return "Health"
+    if "crypto" in compact:
+        return "Business"
+    if "ai regulation" in compact or "governance" in compact:
+        return "Science & Technology"
+    if "politic" in compact or "ukraine" in compact or "geopolitic" in compact:
+        return "World Politics"
+    if "fifa" in compact or "ipl" in compact or "t20" in compact or "sport" in compact:
+        return "Sports"
+    if "nvidia" in compact or "data center" in compact or "datacenter" in compact:
+        return "Science & Technology"
+    if "crude" in compact or "petroleum" in compact or "oil" in compact:
+        return "Business"
+    if compact.startswith("newsdata records 2025 10 27"):
+        return "World Politics"
+    if compact.startswith("newsdata records 2025 12 30"):
+        return "Business"
+    return folder.replace("_", " ")
+
+
+def theme_from_category(category, fallback: str = "") -> str:
+    if category:
+        items = [part.strip().lower() for part in str(category).split(",") if part.strip()]
+        for item in items:
+            mapped = _CATEGORY_MAP.get(item)
+            if mapped in THEMES:
+                return mapped
+            for theme in THEMES:
+                if item == theme.lower():
+                    return theme
+    return fallback if fallback in THEMES else ""
 
 
 def normalize_link(value) -> str:

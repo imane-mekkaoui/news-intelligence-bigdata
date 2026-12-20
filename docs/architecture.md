@@ -8,7 +8,7 @@ Plateforme de veille sur l'actualité en architecture **Lambda** : un chemin **b
 
 ```
                          CHEMIN BATCH
-CSV NewsData.io 2021 ─── 80 % les plus anciens ──────────────────────► Bronze batch ─┐
+CSV/JSON NewsData.io (2021–2026, 6 rubriques) ───────────────────────► Bronze batch ─┐
 (data/newsdata)                                                                      │
                                                                                      │
                          CHEMIN SPEED                                                │
@@ -45,24 +45,24 @@ Airflow (DAG news_lakehouse_pipeline) lance les étapes toutes les 6 h.
 
 ### Archives CSV (chemin batch)
 
-CSV publiés par NewsData.io, licence CC BY 4.0 : <https://github.com/newsdataapi/newsdata.io-free-datasets>. Téléchargés par `jobs/download_newsdata.py` (appelé automatiquement si les CSV manquent). Aucun scraping.
+Archives CSV et JSON publiées par NewsData.io, licence CC BY 4.0 : <https://github.com/newsdataapi/newsdata.io-free-datasets>. Téléchargées par `jobs/download_newsdata.py` (appelé automatiquement si les archives manquent). Aucun scraping.
 
 | Élément | Valeur |
 |---|---|
-| Fichiers | `data/newsdata/**/*.csv`, un dossier par rubrique |
-| Volume brut | 28 264 lignes, 5 rubriques |
-| Période | 24 au 26 octobre 2021 |
-| Colonnes utiles | `title`, `link`, `description`, `content`, `full_description`, `pubDate`, `source_id`, `keywords`, `creator` |
+| Fichiers | `data/newsdata/**/*.csv` et `*.json`, un dossier par archive |
+| Volume brut | archives 2021 d'origine + archives publiques jusqu'en 2026, dont Sports |
+| Période | 24–26 octobre 2021, 24 février–1er mars 2022, octobre–décembre 2025, janvier–juillet 2026 |
+| Colonnes utiles | `title`, `link`, `description`, `content`, `full_description`, `pubDate`, `source_id`, `keywords`, `creator`, `country`, `language` |
 
-Les lignes sont triées par `pubDate` : les **80 % les plus anciennes (22 611 lignes)** forment le Bronze batch. Les 20 % les plus récentes sont marquées `speed` par `load_articles()` mais **ne sont plus chargées** dans le pipeline actuel (voir « Ancien chemin speed » plus bas).
+Les archives hors 2021 d'origine sont toutes marquées `batch`. Sur les archives 2021 d'origine, `load_articles()` marque encore les 20 % les plus récents comme `speed` : ces lignes historiques restent visibles dans Bronze speed via le CDC déjà capté. Le flux courant vient de l'API NewsData.io.
 
 ### API NewsData.io (chemin speed)
 
 `jobs/fetch_news_api.py` interroge `https://newsdata.io/api/1/latest` avec la clé `NEWSDATA_API_KEY` du fichier `.env`.
 
-- Deux requêtes par exécution, car le plan gratuit limite à 5 catégories par requête : `business,entertainment,health,science,technology` puis `politics,world`.
+- Deux requêtes par exécution, car le plan gratuit limite à 5 catégories par requête : `business,entertainment,health,science,technology` puis `politics,world,sports`.
 - Pagination par `nextPage`, limitée par `NEWSDATA_MAX_PAGES` (1 par défaut), avec protection contre les boucles.
-- Les catégories de l'API sont ramenées aux 5 rubriques du projet :
+- Les catégories de l'API sont ramenées aux 6 rubriques du projet :
 
 | Catégorie API | Rubrique |
 |---|---|
@@ -71,6 +71,7 @@ Les lignes sont triées par `pubDate` : les **80 % les plus anciennes (22 611 li
 | health | Health |
 | science, technology | Science & Technology |
 | politics, world | World Politics |
+| sports | Sports |
 
 - Un article est ignoré s'il n'a pas d'`article_id`, de titre, de lien, de média, de rubrique reconnue, de date lisible, ou de texte d'au moins 20 caractères (`description`, sinon `content`, en excluant le texte « ONLY AVAILABLE IN PAID PLANS »).
 - Insertion dans `source_articles` avec `corpus = 'newsdata_api'`, `split = 'test'`, et `ON CONFLICT (article_id) DO NOTHING` : relancer la collecte ne crée pas de doublon.
@@ -82,7 +83,7 @@ Table `source_articles` (créée par `jobs/common.py:ensure_schema`) :
 |---|---|---|
 | `article_id` | TEXT, clé primaire | identifiant fourni par l'API |
 | `title`, `description` | TEXT | |
-| `theme_label` | TEXT | une des 5 rubriques |
+| `theme_label` | TEXT | une des 6 rubriques |
 | `split` | TEXT | `test` pour l'API |
 | `source_name` | TEXT | `source_id` de l'API |
 | `corpus` | TEXT | `newsdata_api` (API) ou `newsdata` (ancien chargement CSV) |
@@ -158,7 +159,7 @@ Colonnes Silver : `article_id`, `title`, `description`, `description_source`, `t
 | jeu de colonnes identique à `SILVER_COLUMNS` | table |
 | non nul | `title`, `description`, `source_name`, `link`, `published_at` |
 | unique | `article_id` |
-| dans les 5 rubriques | `theme` |
+| dans les 6 rubriques | `theme` |
 | dans {description, content, full_description} | `description_source` |
 | dans {batch, speed} | `ingest_path` |
 | dans {train, test} | `split` |
@@ -183,7 +184,7 @@ Le rapport est écrit dans `lakehouse/quality/latest.json`. **Une seule règle e
                         │
 dim_source ──── fact_news ──── dim_category
                  │      │
-         dim_country   dim_sentiment        (valeurs « non disponible » / « non classe »)
+         dim_country   dim_sentiment        (`non disponible` seulement si le pays reste inconnu / `non classe`)
                  │
         bridge_news_keyword ──── dim_keyword
 ```
@@ -192,9 +193,9 @@ dim_source ──── fact_news ──── dim_category
 |---|---|
 | `fact_news` | un article par ligne : `news_id`, clés de dimension, `article_count = 1`, `word_count`, `ingest_path` |
 | `dim_date` | date, jour, mois, trimestre, année, heure |
-| `dim_source` | médias (`source_country` = « non disponible ») |
-| `dim_category` | les 5 rubriques |
-| `dim_country` | ligne « non disponible » : les sources ne fournissent pas le pays |
+| `dim_source` | médias, avec `source_country` résolu depuis NewsData, l'extension du lien, le nom du média, ou le pays majoritaire du média |
+| `dim_category` | les 6 rubriques |
+| `dim_country` | pays réellement observés, plus `non disponible` quand aucune source ne permet de le déduire |
 | `dim_sentiment` | `non classe`, `positive`, `neutral`, `negative` ; `fact_news.sentiment_id` est relié aux prédictions de `articles_sentiment` quand elles existent |
 | `dim_keyword` + `bridge_news_keyword` | jusqu'à 5 mots-clés par article : les mots les plus longs du titre (4 lettres ou plus, hors mots vides) |
 
@@ -219,7 +220,7 @@ Requêtes OLAP enregistrées en tables Gold :
 Objectif : prédire la rubrique d'un article à partir de son titre et de son texte.
 
 - **Données** : Silver. Texte = titre + description, en minuscules, sans URL ni caractères non alphabétiques, au moins 10 caractères.
-- **Découpage** : les articles **batch** (2021) sont coupés au hasard en 80 % entraînement / 20 % test (graine 42). Les articles **speed** (API 2026) servent de second jeu de test, « hors période ».
+- **Découpage** : les articles **batch** sont coupés au hasard en 80 % entraînement / 20 % test (graine 42). Les articles **speed** servent de second jeu de test. Dans l'état actuel, ce jeu speed mélange surtout le reliquat CDC des archives 2021 et quelques articles API du 20 décembre 2026.
 - **Pipeline Spark MLlib** : `StringIndexer` (rubrique → label) → `RegexTokenizer` (mots de 3 lettres ou plus) → `StopWordsRemover` (anglais + français + `http`, `news`, `said`…) → `HashingTF` (10 000 dimensions) → `IDF` (`minDocFreq = 2`) → classifieur.
 - **Deux modèles comparés** : régression logistique multinomiale (`maxIter = 30`, `regParam = 0.1`) et Naive Bayes multinomial (`smoothing = 1.0`).
 - **Métriques** : accuracy, précision, rappel et F1 pondérés, détail par rubrique, matrice de confusion, plus accuracy et F1 sur les articles speed.
@@ -296,9 +297,9 @@ Ce que contiennent vraiment les couches :
 - **Bronze batch** garde la colonne `creator` des CSV : 9 913 lignes sur 22 611 portent un nom d'auteur.
 - **Bronze speed** n'en a pas : `creator` y est toujours vide.
 - **Silver et Gold** n'ont aucune colonne nominative : la minimisation se fait dans `cleaning.py`, qui ne garde pas `creator`.
-- En revanche, les textes de Silver ne sont pas masqués. Une simulation du 8 décembre y trouve 54 adresses email (surtout de journalistes), ainsi que 40 « téléphones » et 20 « IP » qui sont des faux positifs (cours de bourse comme `+1.1649`, numéros de version comme `2.9.0.107`).
+- Les textes de Silver sont masqués avant écriture. L'audit du 20 décembre 2026 sur 116 855 articles Silver trouve 0 email, 0 téléphone et 0 IP.
 
-Contrôle d'accès prévu : un rôle PostgreSQL `bi_reader`, en lecture seule sur le schéma `gold`. Il n'est pas encore créé, et Superset se connecte aujourd'hui avec le compte `admin`. Commandes : [`execution.md`](execution.md#9-gouvernance-et-rgpd).
+Contrôle d'accès : le rôle PostgreSQL `bi_reader` lit uniquement le schéma `gold`. Grafana utilise ce rôle. Commandes : [`execution.md`](execution.md#9-gouvernance-et-rgpd).
 
 ## 8. Organisation du code
 

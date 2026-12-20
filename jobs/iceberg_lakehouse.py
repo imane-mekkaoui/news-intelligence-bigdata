@@ -52,12 +52,20 @@ def load_silver_splits_as_arrow():
 
     df = spark.read.format("delta").load(SILVER_DELTA_PATH)
 
-    cols = [
-        c
-        for c in ["article_id", "title", "category", "source_id", "ingest_path", "source_system"]
-        if c in df.columns
-    ]
-    df = df.select(*cols)
+    selected = []
+    for source, alias in (
+        ("article_id", "article_id"),
+        ("title", "title"),
+        ("theme", "theme"),
+        ("category", "theme"),
+        ("source_name", "source_name"),
+        ("source_id", "source_name"),
+        ("ingest_path", "ingest_path"),
+        ("source_system", "source_system"),
+    ):
+        if source in df.columns and alias not in {name for _, name in selected}:
+            selected.append((source, alias))
+    df = df.select(*[F.col(source).alias(alias) for source, alias in selected])
 
     batch_pdf = df.filter(F.col("ingest_path") == "batch").toPandas()
     speed_pdf = df.filter(F.col("ingest_path") != "batch").toPandas()

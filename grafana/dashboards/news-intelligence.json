@@ -8,8 +8,8 @@
   "version": 1,
   "refresh": "5m",
   "time": {
-    "from": "now-30d",
-    "to": "now"
+    "from": "2021-10-23T00:00:00.000Z",
+    "to": "2026-12-21T00:00:00.000Z"
   },
   "panels": [
     {
@@ -50,7 +50,7 @@
         {
           "refId": "A",
           "format": "time_series",
-          "rawSql": "SELECT (date_jour + make_interval(hours => heure)) AS \"time\", nb_articles FROM gold.v_speed_hourly ORDER BY 1"
+          "rawSql": "SELECT (date_jour + make_interval(hours => heure::int)) AS \"time\", nb_articles FROM gold.v_speed_hourly ORDER BY 1"
         }
       ]
     },

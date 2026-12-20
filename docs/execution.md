@@ -49,7 +49,7 @@ Cela démarre Zookeeper, Kafka, PostgreSQL (avec `wal_level=logical`), MinIO et 
 ## 3. Première initialisation (une seule fois)
 
 ```bash
-python -m jobs.download_newsdata     # télécharge les 5 archives CSV dans data/newsdata
+python -m jobs.download_newsdata     # télécharge les archives CSV/JSON publiques dans data/newsdata
 python -m jobs.fetch_news_api        # crée la table source_articles et insère les premiers articles API
 python -m jobs.register_debezium     # crée le connecteur news-cdc (attendre que Connect réponde sur :8083)
 ```
@@ -135,13 +135,13 @@ Le premier `--build` télécharge l'image Superset, qui est volumineuse : prévo
 3. *Datasets → + Dataset* : choisir le schéma `gold`, puis une table (par exemple `reconciliation`, `cube`, `fact_news`).
 4. Construire les graphiques et les dashboards à partir de ces datasets.
 
-Historique vérifié : une configuration précédente contenait une base `admin`, 8 datasets (`indicateurs`, `reconciliation`, `cube`, `olap_ranking_categories`, `olap_ranking_sources`, `olap_ranking_keywords`, `olap_rollup`, `olap_heures`) et un dashboard brouillon « News Intelligence - Lakehouse BI » de 8 graphiques (détail dans [`avancement.md`](avancement.md)). Ces éléments n'ont pas été confirmés comme actifs à la passation du 13 décembre : Superset n'est pas démarré. Toute configuration retrouvée dans `superset_home` doit être vérifiée avant publication.
+Le dashboard publié s'appelle « News Intelligence - Lakehouse BI ». Après une reconstruction du corpus, vérifier que les datasets et le total affiché correspondent bien à Gold.
 
 Après chaque passage du pipeline, relancer `export_gold_to_postgres` pour rafraîchir les données vues par Superset, **après** `gold_cube` et `gold_olap`. Sinon le dashboard mélange des tables de deux versions différentes. Ensuite, rafraîchir le dashboard (menu ⋯ → *Refresh dashboard*), car Superset garde les résultats en cache.
 
 Les vues `gold.v_sentiment_by_theme`, `gold.v_sentiment_daily`, `gold.v_daily_trends`, `gold.v_speed_hourly` et `gold.v_media_by_country` sont définies dans `sql/gold_bi.sql`. Exécuter ce fichier après l'export ; les vues restent attachées aux tables lors des exports suivants.
 
-Dans Superset, créer un dataset sur chacune des vues nécessaires, puis les graphiques correspondants (sentiment par rubrique/jour, tendance par jour, volume Speed horaire, médias/pays). Ajouter les graphiques au dashboard existant, enregistrer, puis activer l'interrupteur **Published** dans les propriétés du dashboard. L'interface n'étant pas démarrée dans la session, cette publication reste une étape manuelle.
+Dans Superset, créer un dataset sur chacune des vues nécessaires, puis les graphiques correspondants (sentiment par rubrique/jour, tendance par jour, volume Speed horaire, médias/pays). Ajouter les graphiques au dashboard existant, enregistrer, puis activer l'interrupteur **Published** dans les propriétés du dashboard.
 
 ### Grafana (optionnel)
 
@@ -173,7 +173,7 @@ Le dépôt ne comporte pas de service Grafana dans la stack principale. Une stac
    ```
 5. Ouvrir <http://localhost:3000>. Le datasource PostgreSQL `News DW (bi_reader)` et le dashboard « News Intelligence - Monitoring » sont provisionnés depuis `grafana/`.
 
-La dimension pays vaut actuellement « non disponible » dans les données ; le panneau médias par pays sert de point d'extension, pas de mesure géographique fiable.
+Le panneau médias par pays lit `gold.v_media_by_country`. Le pays vient du champ NewsData, de l'extension nationale du lien, ou du pays déjà connu pour le même média.
 
 ## 7. Consulter les résultats
 

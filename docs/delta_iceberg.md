@@ -1,6 +1,6 @@
 # Formats de table : Delta Lake (`_delta_log`, time travel, VACUUM) et Apache Iceberg
 
-Ce document explique comment nos tables sont stockées et versionnées. Les exemples viennent des vraies tables du projet (`lakehouse/`), relevées le **8 décembre 2026 vers 21:20** (Silver en version 12). Les chiffres changent à chaque passage du pipeline.
+Ce document explique comment nos tables sont stockées et versionnées. L'historique Delta des sections 3 et 4 a été relevé le **8 décembre 2026**. La démonstration Iceberg a été relancée le **20 décembre 2026** sur le corpus à 116 855 articles. Les chiffres changent à chaque passage du pipeline.
 
 Scripts concernés : [`jobs/delta_log_audit.py`](../jobs/delta_log_audit.py) (Delta) et [`jobs/iceberg_lakehouse.py`](../jobs/iceberg_lakehouse.py) (Iceberg).
 
@@ -117,7 +117,7 @@ Les deux modes d'écriture du projet sont bien visibles :
 | 9 | 08/12 17:42 | VACUUM START | — | lancé par `delta_log_audit.py` |
 | 10 | 08/12 17:42 | VACUUM END | — | 0 fichier supprimé ; checkpoint |
 | 11 | 08/12 18:09 | WRITE Overwrite | 21 565 | + 98 articles API ; base de la couche Gold actuelle |
-| 12 | 08/12 21:08 | WRITE Overwrite | 21 583 | + 18 articles API (run Airflow manuel de 21:01) ; **version actuelle** |
+| 12 | 08/12 21:08 | WRITE Overwrite | 21 583 | + 18 articles API (run Airflow manuel de 21:01) |
 
 **Bronze speed** (`lakehouse/bronze/speed`), en ajout seulement :
 
@@ -156,7 +156,7 @@ path = "lakehouse/silver/articles"
 
 # Par numéro de version
 v0 = spark.read.format("delta").option("versionAsOf", 0).load(path)          # 26 621 articles (ancienne version)
-actuelle = spark.read.format("delta").load(path)                             # 21 583 articles (v12)
+actuelle = spark.read.format("delta").load(path)                             # version actuelle
 
 # Par date
 hier = spark.read.format("delta").option("timestampAsOf", "2026-12-07 14:00:00").load(path)
@@ -276,37 +276,36 @@ Il copie Silver dans une table Iceberg pour montrer snapshots, évolution de sch
 6. **Time travel** : comptage de la table à chaque snapshot avec `table.scan(snapshot_id=...)`.
 7. **Liste** des fichiers de métadonnées générés.
 
-### Résultat réel (exécution du 8 décembre 2026, 18:04 UTC)
+### Résultat réel (exécution du 20 décembre 2026)
 
 | Snapshot | Identifiant | Parent | Schéma | Lignes ajoutées | Total | Fichiers de données |
 |---|---|---|---|---|---|---|
-| 1 | 4547667945568790945 | aucun | 0 | 21 315 (batch) | **21 315** | 1 (1,25 Mo) |
-| 2 (actuel) | 3546607156812116724 | snapshot 1 | 1 | 152 (speed) | **21 467** | 2 (1,26 Mo) |
+| 1 | 3373297943714447143 | aucun | 0 | 111 689 (batch) | **111 689** | 1 (5,2 Mo) |
+| 2 (actuel) | 45591910617493241 | snapshot 1 | 1 | 5 166 (speed) | **116 855** | 2 (5,5 Mo) |
 
-Ce sont les mêmes chiffres que Silver v8 en Delta, la version utilisée au moment du lancement. La Silver actuelle (v12) contient 116 articles API de plus : il faut relancer le script pour qu'Iceberg les contienne. On remarque que la même table fait **1,26 Mo en Iceberg** alors qu'une version complète de Silver pèse environ 19 Mo en Delta (version 0), parce qu'Iceberg ne reçoit que 4 colonnes au lieu de 20 et que tout tient dans un seul fichier Parquet.
+Ces chiffres correspondent à Silver actuel : 111 689 batch + 5 166 speed = **116 855**. Iceberg ne reçoit que quelques colonnes (`article_id`, `title`, `theme`, `source_name`, `ingest_path`, `source_system`), d'où une table plus légère que Silver Delta.
 
-Évolution de schéma : chaque colonne garde son identifiant, la nouvelle reçoit le numéro 5.
+Évolution de schéma : chaque colonne garde son identifiant, la nouvelle reçoit le numéro 7.
 
 | Schéma | Colonnes (identifiant) |
 |---|---|
-| 0 (snapshot 1) | `article_id` (1), `title` (2), `ingest_path` (3), `source_system` (4) |
-| 1 (snapshot 2) | les mêmes + `iceberg_ingest_tag` (5) |
+| 0 (snapshot 1) | `article_id` (1), `title` (2), `theme` (3), `source_name` (4), `ingest_path` (5), `source_system` (6) |
+| 1 (snapshot 2) | les mêmes + `iceberg_ingest_tag` (7) |
 
 Fichiers produits dans `lakehouse/iceberg/warehouse/news_lakehouse/articles_iceberg/` :
 
 ```
 data/
-├── 00000-0-fa85c0a3-....parquet          ← articles batch (snapshot 1)
-└── 00000-0-155ca257-....parquet          ← articles speed (snapshot 2)
+├── fichier batch (snapshot 1)
+└── fichier speed (snapshot 2)
 metadata/
 ├── 00000-<uuid>.metadata.json            ← création de la table (vide)
 ├── 00001-<uuid>.metadata.json            ← après l'ajout batch (snapshot 1)
 ├── 00002-<uuid>.metadata.json            ← après l'évolution de schéma
 ├── 00003-<uuid>.metadata.json            ← après l'ajout speed (snapshot 2) : version courante
-├── snap-4547667945568790945-....avro     ← manifest list du snapshot 1
-├── snap-3546607156812116724-....avro     ← manifest list du snapshot 2
-├── fa85c0a3-...-m0.avro                  ← manifeste : fichier batch
-└── 155ca257-...-m0.avro                  ← manifeste : fichier speed
+├── snap-3373297943714447143-....avro     ← manifest list du snapshot 1
+├── snap-45591910617493241-....avro       ← manifest list du snapshot 2
+└── manifestes Avro des fichiers de données
 ```
 
 Quatre `metadata.json` pour deux snapshots : l'évolution de schéma crée elle aussi une nouvelle version des métadonnées, sans créer de snapshot ni réécrire de données. La table utilise le **format Iceberg v2**.
@@ -331,14 +330,14 @@ for snap in table.snapshots():
 premier = table.scan(snapshot_id=table.snapshots()[0].snapshot_id).to_arrow()
 ```
 
-### État et points d'attention (8 décembre)
+### État et points d'attention (20 décembre)
 
-- **Le script fonctionne** : première exécution réussie le 8 décembre à 18:04, après deux essais interrompus.
-- **Colonnes** : le script sélectionne `category` et `source_id`, qui **n'existent pas dans Silver** (les vraies colonnes sont `theme` et `source_name`). Elles sont ignorées sans message, ce que confirme le schéma 0 ci-dessus : la table Iceberg n'a ni rubrique ni média. Pour les ajouter, il suffit de remplacer ces deux noms dans la liste des colonnes.
-- **Windows** : le script retire la lettre de lecteur de l'URI de l'entrepôt (`file:///C:/...` devient `file:///...`) pour contourner un problème de PyIceberg et PyArrow. L'emplacement enregistré dans les métadonnées est donc `file:///Users/USER/Downloads/...`, sans lecteur : le projet doit rester sur le lecteur courant (C:). La table n'est pas portable telle quelle vers une autre machine ou vers le conteneur Airflow.
+- **Le script fonctionne** : relancé le 20 décembre sur Silver à 116 855 articles. Snapshot 1 = 111 689, snapshot 2 = 116 855.
+- **Colonnes** : le script lit `theme` et `source_name` dans Silver. La table Iceberg contient donc la rubrique et le média.
+- **Windows** : le script retire la lettre de lecteur de l'URI de l'entrepôt (`file:///C:/...` devient `file:///...`) pour contourner un problème de PyIceberg et PyArrow. Le projet doit rester sur le lecteur courant (C:). La table n'est pas portable telle quelle vers une autre machine ou vers le conteneur Airflow.
 - Chemins relatifs : il faut lancer le script depuis la racine du projet.
 - Pas de sortie forcée en fin de script : sous Windows, Python peut rester bloqué après `spark.stop()` (comme on l'a vu avec l'audit Delta).
-- `pyiceberg` n'est pas dans `requirements.txt`, et le script n'est pas dans le DAG Airflow.
+- `pyiceberg[sql-sqlite]` est dans `requirements.txt`. Le script n'est pas dans le DAG Airflow.
 
 ## 6. Le script `jobs/delta_log_audit.py`
 
@@ -346,7 +345,7 @@ Pour Bronze batch, Bronze speed, Silver et `gold/fact_news`, il affiche :
 
 1. le nombre de commits JSON dans `_delta_log` et le détail des actions du **dernier** commit (`commitInfo`, `add`, `remove`…) ;
 2. les 5 dernières entrées de l'historique (`DeltaTable.history`) ;
-3. un time travel : nombre de lignes à la plus ancienne version, puis à la version actuelle (par exemple Silver : 26 621 à la v0, 21 583 à la v12).
+3. un time travel : nombre de lignes à la plus ancienne version, puis à la version actuelle.
 
 Il termine par un **VACUUM de Silver** (7 jours de rétention).
 

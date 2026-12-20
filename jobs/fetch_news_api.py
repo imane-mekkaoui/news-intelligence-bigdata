@@ -27,10 +27,10 @@ API_ENDPOINT = "https://newsdata.io/api/1/latest"
 PAID_CONTENT_PLACEHOLDER = "ONLY AVAILABLE IN PAID PLANS"
 
 # Plan gratuit NewsData.io : max 5 categories par requete.
-# Deux requetes suffisent pour couvrir les 5 themes du projet.
+# Deux requetes suffisent pour couvrir les 6 themes du projet.
 CATEGORY_GROUPS = (
     "business,entertainment,health,science,technology",
-    "politics,world",
+    "politics,world,sports",
 )
 
 API_CATEGORY_MAP = {
@@ -41,6 +41,7 @@ API_CATEGORY_MAP = {
     "technology": "Science & Technology",
     "politics": "World Politics",
     "world": "World Politics",
+    "sports": "Sports",
 }
 
 INSERT_COLUMNS = (

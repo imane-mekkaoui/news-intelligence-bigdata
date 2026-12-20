@@ -12,3 +12,5 @@ USER airflow
 COPY requirements.txt /tmp/requirements.txt
 RUN pip install --no-cache-dir -r /tmp/requirements.txt vaderSentiment
 RUN pip install --no-cache-dir --upgrade "pyOpenSSL>=24.2.1" "pandas>=2.2.0"
+# Airflow 2.10 exige SQLAlchemy 1.4 ; requirements.txt peut installer 2.x.
+RUN pip install --no-cache-dir "sqlalchemy>=1.4.36,<1.5"

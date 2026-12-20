@@ -4,16 +4,59 @@ Plateforme de veille sur l'actualité. Architecture **Lambda**. Données NewsDat
 
 Dépôt : https://github.com/imane-mekkaoui/news-intelligence-bigdata
 
-Mise à jour : **13 décembre 2026**. Cette mise à jour vérifie directement le dépôt, les tables Delta et PostgreSQL. Deux niveaux de fraîcheur historiques sont conservés ci-dessous :
+Mise à jour : **20 décembre 2026, 21:45**. Cette section fait foi pour l'état vérifié aujourd'hui. L'historique du 13 décembre est conservé plus bas.
 
-- **Bronze et Silver** viennent du run manuel de 21:01 (Silver version 12, **21 583 articles**).
-- **Gold** (cube, réconciliation, schéma en étoile et les 9 tables OLAP) a été construit sur Silver version 11 (**21 565 articles**). Le `gold_cube` du run de 21:01 a été arrêté à la main ; les 18 derniers articles API ne sont donc pas encore dans Gold.
+## Vérification du 20 décembre 2026
 
-Les chiffres Gold ci-dessous sont donc à 21 565, ceux de Silver à 21 583.
+Le projet a été reconstruit sur **6 rubriques**, archives 2026 comprises, puis Gold, PostgreSQL et les dashboards ont été réalignés. Les chiffres ci-dessous ont été relus dans les tables Delta, PostgreSQL, les rapports de jobs et les interfaces.
+
+### Données et lakehouse
+
+- Bronze batch : **120 384** lignes. Bronze speed : **5 653** lignes CDC CSV 2021 + **37** articles API du 20 décembre.
+- Silver : **116 855** articles. Rejets : **9 219**. Great Expectations : **15/15**, `row_count` 116 855.
+- Gold `fact_news` : **116 855** lignes, **3 170** médias, **6** rubriques, du **24 octobre 2021 au 20 décembre 2026**. Réconciliation : batch **111 689**, speed **5 166**.
+- Rubriques : Business **32 902**, Sports **32 206**, World Politics **28 549**, Entertainment **9 593**, Science & Technology **7 179**, Health **6 426**.
+- Années présentes : **2021** (24–26 octobre), **2022** (24 février–1er mars), **2025** (octobre–décembre), **2026** (archives sportives et géopolitiques, plus 37 articles API du 20 décembre).
+- Pays : **129** modalités dans `dim_country`. **2 754** médias sur **3 170** ont un pays renseigné. Les sources `.com` sans pays NewsData restent `non disponible`.
+- MinIO : bucket `news-lakehouse` présent, **2 104** fichiers après `gold_olap`.
+- Collecte API : **37** articles dans `public.source_articles`, déjà passés par `cdc_to_bronze` et visibles dans Silver / Gold.
+
+### Machine Learning
+
+- Rubrique, régression logistique : accuracy 0,8422, F1 **0,8327**. Naive Bayes : F1 0,8082. Le modèle est entraîné sur les 6 rubriques, Sports compris.
+- Sentiment : **114 815** prédictions. Régression logistique F1 **0,7980**. Naive Bayes F1 **0,7008**.
+- `fact_news.sentiment_id` : 0 non classé **2 040** ; 1 positive **62 526** ; 2 neutral **17 776** ; 3 negative **34 513**.
+
+### PostgreSQL, BI et orchestration
+
+- Schéma `gold` : tables Gold exportées et **5 vues**. `gold.fact_news = 116 855`, `gold.articles_sentiment = 114 815`.
+- `dim_date` : **2021-10-24** → **2026-12-20**.
+- `v_media_by_country` affiche des pays réels (`india`, `united states of america`, `united kingdom`, `germany`, …) et encore `non disponible` pour une partie des médias.
+- `v_speed_hourly` contient **13** heures : 12 heures du Speed CSV 2021, plus **37** articles API le 20 décembre 2026 à 7 h.
+- Rôle `bi_reader` : lecture de `gold.fact_news` et des 6 rubriques autorisée.
+- Superset http://localhost:8088 : dashboard **News Intelligence - Lakehouse BI** publié, total affiché **117k**, réconciliation avec Sports.
+- Grafana http://localhost:3000 : dashboard **News Intelligence - Monitoring**, fenêtre 23 octobre 2021 – 21 décembre 2026, légende des tendances avec les 6 rubriques, Sports compris.
+- Airflow http://localhost:8080 : DAG `news_lakehouse_pipeline` présent et **en pause**.
+- Debezium `news-cdc` : connecteur et tâche **RUNNING**.
+
+### Gouvernance et Iceberg
+
+- Catalogue : **49** tables. Silver **116 855** lignes : 0 email, 0 téléphone, 0 IP. Bronze speed **5 690** lignes, conserve `creator` et encore 26 emails, 1 téléphone, 4 IP.
+- Simulation d'effacement `bbc` : dry-run uniquement, **95** articles identifiés. Aucune purge ni rétention `--execute`.
+- Iceberg `articles_iceberg` : snapshot 1 = **111 689** (batch), snapshot 2 = **116 855** (après speed). Colonnes `theme` et `source_name` présentes.
+
+### Correctifs de cette remise en route
+
+- `jobs/iceberg_lakehouse.py` lit `theme` et `source_name`.
+- `jobs/export_gold_to_postgres.py` exporte les colonnes `decimal` en flottants.
+- `Dockerfile.airflow` réépingle SQLAlchemy 1.4 pour Airflow 2.10.
+- Dashboard Grafana : fenêtre octobre 2021 et cast `heure::int` pour le flux Speed.
+- `requirements.txt` déclare `sqlalchemy`, `boto3`, `vaderSentiment` et `pyiceberg[sql-sqlite]`.
+- Image MinIO : `minio/minio`.
 
 ## Vérification complète de l'existant & mise à jour du 13 décembre 2026
 
-Cette section fait foi pour la passation. Elle reprend l'historique ci-dessus sans le remplacer, puis indique les états réellement vérifiés dans le dépôt et PostgreSQL.
+Cette section décrit l'état vérifié le 13 décembre 2026. Elle est conservée comme historique. L'état courant est celui du 20 décembre, en tête de document.
 
 ### Synchronisation Gold & PostgreSQL
 
@@ -258,39 +301,25 @@ Les tests ciblés RGPD et non-régression passent : 18 tests le 13 décembre 202
 12. **Identifiants en clair** dans les fichiers Compose (`admin/admin`, `password123`, clé secrète Superset). La clé API reste dans `.env`, qui est exclu de Git.
 13. **Gouvernance** : le masquage Silver est actif et vérifié ; `RGPD_SALT` est lu depuis l'environnement ; la rétention Delta prend en charge dry-run et exécution avec délai VACUUM ; les chemins Spark passent par `spark_path()` ; le lignage et les sources ont été corrigés. **Limite restante** : l'effacement complet multi-couches et anti-réingestion n'est pas implémenté. Le rôle `bi_reader` existe, mais il reste à définir son mot de passe et à reconfigurer Superset.
 
-## Pas encore fait — passation à la collègue
+## Pas encore fait — 20 décembre 2026
+
+### Données live et orchestration
+
+- Réactiver le DAG `news_lakehouse_pipeline` seulement si la clé API est disponible, sinon le run planifié échouera sur l'API.
 
 ### Sécurité et RGPD
 
-- Copier `.env.example` vers `.env`, remplacer les valeurs factices et définir `RGPD_SALT`, `BI_READER_PASSWORD` et `GRAFANA_ADMIN_PASSWORD`.
-- Définir le mot de passe réel du rôle PostgreSQL `bi_reader` dans `psql` avec `\password bi_reader`.
-- Le catalogue, le rapport PII et la simulation d'effacement sont déjà générés. Toute purge effective doit rester approuvée : lancer d'abord le dry-run, puis valider l'impact avant `--execute`.
+- Toute purge effective doit rester approuvée : le dry-run de rétention signale déjà les données Gold 2021 comme hors délai.
 - Finaliser une procédure d'effacement multi-couches : le script actuel n'efface pas automatiquement Bronze, Gold, PostgreSQL, MinIO, les historiques Delta ou les données réingérées.
-
-### Superset
-
-- Démarrer la stack si nécessaire : `docker compose -f docker-compose.superset.yml up -d --build`.
-- Ouvrir http://localhost:8088 et remplacer la connexion PostgreSQL `admin` par `postgresql+psycopg2://bi_reader:<mot_de_passe>@bigdata-postgres:5432/news_dw`.
-- Ajouter les datasets sur les nouvelles vues `gold.v_sentiment_by_theme`, `gold.v_sentiment_daily`, `gold.v_daily_trends`, `gold.v_speed_hourly` et `gold.v_media_by_country`.
-- Ajouter les graphiques manquants sur les sentiments, les médias par pays, le temps réel / Speed et les tendances quotidiennes.
-- Publier le dashboard « News Intelligence - Lakehouse BI » avec l'interrupteur **Published** et vérifier qu'il affiche les 21 315 articles.
-
-### Grafana
-
-- Renseigner `BI_READER_PASSWORD` et `GRAFANA_ADMIN_PASSWORD`.
-- Démarrer : `docker compose -f docker-compose.grafana.yml up -d`.
-- Ouvrir http://localhost:3000 et vérifier le datasource `News DW (bi_reader)` ainsi que le dashboard `News Intelligence - Monitoring`.
-- Le panneau pays reste limité à la valeur actuelle `non disponible`, faute de donnée source fiable sur le pays.
+- Bronze speed contient encore `creator` et des emails / téléphones / IP détectés dans le texte.
 
 ### Finalisation du dépôt
 
-- Démarrer MinIO et vérifier la publication effective des couches Lakehouse si elle est requise.
-- Finaliser le **rapport de 15 à 20 pages**, les **diapositives de soutenance de 10 à 15 slides** et la **fiche de contribution**.
+- Le rapport du projet est dans `docs/rapport.html`. Restent les **diapositives de soutenance de 10 à 15 slides** et la **fiche de contribution**, sauf autre répartition.
 
 ## Limites à dire
 
-- Les archives chargées couvrent deux jours (24 et 25 octobre 2021) et l'API quelques jours de décembre 2026 : il y a un trou de cinq ans entre les deux, donc les analyses par mois ou par année n'apportent presque rien.
-- Le modèle de rubrique est entraîné sur 2021 et testé sur 2026 : la chute de F1 (0,68 → 0,31) vient en partie de ce décalage de sujets et de vocabulaire.
-- Le sentiment vient de VADER (règles, en anglais) : les modèles apprennent à l'imiter, et une partie du corpus 2021 n'est pas en anglais (médias allemands, indonésiens, thaïlandais…), et les titres en écriture non latine (chinois, coréen, arabe) sont tout simplement écartés. La colonne `language` vaut toujours `unknown`.
-- Le pays du média et le pays de l'événement ne sont dans aucune source (« non disponible »).
+- Les archives publiques chargées couvrent octobre 2021, fin février 2022, octobre–décembre 2025 et plusieurs jeux 2026, dont Sports. Il n'y a pas de série continue 2023–2024 dans les jeux GitHub gratuits utilisés.
+- Le sentiment vient de VADER (règles, en anglais) : les modèles apprennent à l'imiter, et une partie du corpus n'est pas en anglais.
+- Le pays du média vient du champ NewsData, sinon de l'extension nationale du lien, sinon du pays majoritaire déjà connu pour le même média. Les sources `.com` jamais vues avec un pays restent `non disponible`. Le pays de l'événement n'est pas mesuré.
 - Les mots-clés viennent d'un simple découpage des titres, sans traitement linguistique.
